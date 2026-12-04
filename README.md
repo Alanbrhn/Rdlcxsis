@@ -73,6 +73,7 @@ A **100% deterministic, zero-AI** PDF-to-RDLC conversion, verification, and prop
 │   │   │   ├── projectInserter.ts
 │   │   │   └── proposalOrchestrator.ts
 │   │   ├── pdf/                       # PdfAnalyzer (Layer 0 stripping + spans) & GridReconstructor
+│   │   ├── sectioning/                # Provider-neutral PDF Sectioning Engine, deterministic bounds & overlays
 │   │   ├── rdlc/                      # TablixBuilder, ParameterDetector, RdlcGenerator, RdlcValidator, RdlcVisualPreviewRenderer
 │   │   ├── vb/                        # Deterministic VB helper code generator
 │   │   ├── testing/                   # LogicTestRunner & Ghostscript/pixelmatch VisualDiffEngine
@@ -89,7 +90,9 @@ A **100% deterministic, zero-AI** PDF-to-RDLC conversion, verification, and prop
 │   │   └── vb-runner/                     # Standalone Windows VB.NET LocalReport.Render("PDF") runner
 ├── python/                            # Companion Python PDF/Excel helpers
 └── tests/
-    ├── run-agent-contract-tests.ts    # Zero-AI contract & security boundary tests
+    ├── run-agent-contract-tests.ts    # Contract & security boundary tests
+    ├── run-llm-provider-tests.ts      # Sectioning provider governance & fail-closed host bridge tests
+    ├── run-sectioning-tests.ts        # PDF Sectioning Engine (10 scenarios + 7 invariants + PPRU overlays)
     ├── run-e2e-tests.ts               # Core PDF -> RDLC/VB + Visual Parity E2E tests
     └── run-proposal-e2e.ts            # Proposal Adaptation Engine E2E tests
 ```
@@ -176,7 +179,8 @@ output/<PRODUCT>/
 ## API Endpoints (`server.ts`)
 
 - `GET /api/health` — Deterministic engine status and tool availability
-- `POST /api/pipeline/run` — Execute PDF → RDLC 2016 conversion, XML preview render, and visual parity check
+- `POST /api/pipeline/run` — Execute PDF → RDLC 2016 conversion, XML preview render, and visual parity check (`enableSectioning=true` supported)
+- `POST /api/pipeline/section` — Execute PDF Sectioning Engine (shared header/footer extraction, per-section RDLCs, JSON diagnostics, PNG overlays)
 - `POST /api/pipeline/preview-render` — Re-render `.rdlc` XML with live `ReportParameters` overrides
 - `POST /api/proposal/tech-profile` — Phase 2 `TechnologyProfile` inspection
 - `POST /api/proposal/catalog` — `ReportGen.Project.Scanner` deterministic `.vbproj`/`.csproj` & `ProposalBuilder.vb` catalog
@@ -187,10 +191,15 @@ output/<PRODUCT>/
 - `POST /api/proposal/insert-dry-run` — Simulate target project insertion & collision checks
 - `POST /api/proposal/insert-confirm` — Execute controlled copy + backup + `.vbproj` update
 
+### PDF Sectioning CLI
+```bash
+npm run reportgen -- section <input.pdf> --output output/<docName> --schema 2008
+```
+
 ---
 
 ## Environment Notes & Limitations
 
-- **100% Offline Deterministic Execution**: ReportGen contains zero AI/LLM SDKs or API calls and executes completely offline without environment API keys.
+- **Offline Execution & Host LLM Bridge**: ReportGen ships zero bundled LLM SDKs or API keys and executes offline by default using `DeterministicMockSectioningProvider` (`mode: mock_deterministic`, `liveLlmExecuted: false`). Live semantic LLM sectioning requires the host environment (e.g., VS Code LM / host runtime) to inject an explicit `HostSectioningModelBridge` callback into `ReportGenAgent` with `sectioning.mode = 'host_bridge'`; without an injected bridge, `host_bridge` fails closed (`SECTIONING_HOST_MODEL_UNAVAILABLE`).
 - In Linux containers without `dotnet`, `msbuild`, `vbc`, or Windows Microsoft ReportViewer installed, `TechnologyProfile` sets `compilerAvailableInEnvironment: false` and ReportViewer rendering honestly reports `NOT_VERIFIED_IN_ENVIRONMENT` (`"Rendering not verified in this environment."`).
 - To compile and execute `LocalReport.Render("PDF")` on Windows with .NET 8 SDK installed, run the companion project under `dotnet/vb-runner/ReportViewerRunner.vbproj`.

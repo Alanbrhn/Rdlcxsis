@@ -13,10 +13,20 @@ import {
   PinnedCalibrationDoc,
   PipelineProgressEvent,
   PipelineRunResult,
+  SectioningPipelineResult,
+  SectioningProviderConfig,
   StructuredLogger,
 } from '../core/types.ts';
 import { ReportGenServices } from '../mcp/mcpTools.ts';
 import { RdlcValidator } from '../rdlc/rdlcValidator.ts';
+import { HostSectioningModelBridge } from '../sectioning/sectioningLlmProvider.ts';
+
+export interface AgentSectioningOptions {
+  enabled: boolean;
+  providerConfigOverride?: Partial<SectioningProviderConfig>;
+  hostBridge?: HostSectioningModelBridge;
+  writeOutputDir?: string;
+}
 
 export interface AgentRunInput {
   documentName: string;
@@ -36,6 +46,7 @@ export interface AgentRunInput {
   pinnedDocs?: PinnedCalibrationDoc[];
   preAnalyzedLayout?: IntermediateLayoutModel;
   visualSimilarityTarget?: number;
+  sectioning?: AgentSectioningOptions;
   onProgress?: (event: PipelineProgressEvent) => void;
 }
 
@@ -128,15 +139,40 @@ export class ReportGenAgent {
       pageCurrent: totalPages,
       pageTotal: totalPages,
     });
-    const layoutModel = input.preAnalyzedLayout
+    const reconstructedLayout = input.preAnalyzedLayout
       ? input.preAnalyzedLayout
       : this.services.gridReconstructor.reconstruct(
           rawLayout,
           config.pdf.coordinateTolerance
         );
 
-    // Step 4: Deterministic Flat-2008 or Shared-Layer-1-4 2016 Tablix generation & optional CEGIS calibration
     const schemaVersion: '2008' | '2016' = input.schemaVersion === '2016' ? '2016' : '2008';
+
+    // Step 3b: Optional LLM-Driven PDF Sectioning + Deterministic Bounding + Multi-RDLC Generation
+    let layoutModel = reconstructedLayout;
+    let sectioningResult: SectioningPipelineResult | undefined;
+    if (input.sectioning?.enabled) {
+      const secOut = await this.services.pdfSectioningEngine.execute({
+        pdfBytes: input.pdfBytes,
+        layoutModel: reconstructedLayout,
+        documentName: input.documentName,
+        schemaVersion,
+        config,
+        logger: this.logger,
+        tablixBuilder: this.services.tablixBuilder,
+        rdlcGenerator: this.services.rdlcGenerator,
+        vbGenerator: this.services.vbGenerator,
+        visualDiff: this.services.visualDiff,
+        providerConfigOverride: input.sectioning.providerConfigOverride,
+        hostBridge: input.sectioning.hostBridge,
+        writeOutputDir: input.sectioning.writeOutputDir,
+        onProgress: emit,
+      });
+      layoutModel = secOut.sectionedLayout;
+      sectioningResult = secOut.result;
+    }
+
+    // Step 4: Deterministic Flat-2008 or Shared-Layer-1-4 2016 Tablix generation & optional CEGIS calibration
     const is2008 = schemaVersion === '2008';
     const rdlcValidator = new RdlcValidator(this.logger);
     let activeWeights = input.weights;
@@ -580,6 +616,7 @@ export class ReportGenAgent {
       finalized,
       agentIterations: iterations + 1,
       calibrationSummary,
+      sectioningResult,
     };
   }
 }

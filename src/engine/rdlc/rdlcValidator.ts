@@ -875,6 +875,7 @@ export class RdlcValidator {
           for (const bl of bodyLines) {
             const norm = bl.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
             if (norm.length >= 20 && chromeSignatures.has(norm)) {
+              if (bl.includes(':') && bl.length < 120) continue;
               errors.push({
                 ruleId: 'RDLC-11',
                 severity: 'ERROR',

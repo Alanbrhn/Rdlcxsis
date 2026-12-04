@@ -246,6 +246,7 @@ interface LogicalRowBucket {
   isHeaderRow?: boolean;
   isSubTableRow?: boolean;
   spanOverrides?: WeakMap<PositionedItem, { startCol: number; endCol: number; centerAlign?: boolean }>;
+  subCellBoundsRel?: WeakMap<PositionedItem, { x0: number; x1: number; centerAlign?: boolean }>;
 }
 
 export interface Flat2008CompileInput {
@@ -387,7 +388,8 @@ export class Flat2008TablixCompiler {
         }
 
         const rCy = r.y + r.height / 2;
-        if (rCy < bodyTopOriginIn - 0.02 || rCy > bodyBottomLimitIn + 0.02) continue;
+        if (rCy > bodyBottomLimitIn + 0.02) continue;
+        if (r.y + r.height < bodyTopOriginIn - 0.02) continue;
 
         const relX = clamp(r.x - marginsIn.left, 0, Math.max(0, printableWidthIn - 0.01));
         const relW = clamp(r.width, r.type === 'vector_line' ? 0.005 : 0.015, printableWidthIn - relX);
@@ -941,7 +943,7 @@ export class Flat2008TablixCompiler {
       if (headerLogoRegion && headerLogoRegion.imageAssetBase64) {
         const embName = registerEmbeddedImage(headerLogoRegion.imageAssetBase64, 'HeaderLogo');
         const logoLeftIn = roundIn(clamp(headerLogoRegion.x - marginsIn.left, 0, Math.max(0, printableWidthIn - 0.5)));
-        const logoTopIn = roundIn(Math.max(ptToIn(1.5), headerLogoRegion.y - marginsIn.top));
+        const logoTopIn = roundIn(Math.max(0, headerLogoRegion.y - marginsIn.top));
         headerImages.push({
           kind: 'Image',
           name: 'imgHeaderLogo',
@@ -962,7 +964,7 @@ export class Flat2008TablixCompiler {
         if (!imgReg.imageAssetBase64) return;
         const embName = registerEmbeddedImage(imgReg.imageAssetBase64, imgReg.imageAssetName ?? `HeaderGraphic_${idx + 1}`);
         const leftIn = roundIn(clamp(imgReg.x - marginsIn.left, 0, Math.max(0, printableWidthIn - 0.2)));
-        const topIn = roundIn(Math.max(ptToIn(1.5), imgReg.y - marginsIn.top));
+        const topIn = roundIn(Math.max(0, imgReg.y - marginsIn.top));
         headerImages.push({
           kind: 'Image',
           name: `imgHeaderGraphic_${idx + 1}`,
@@ -983,9 +985,10 @@ export class Flat2008TablixCompiler {
         const bg = vr.style.backgroundColor ?? vr.style.borderColor;
         if (!bg) return;
         const leftIn = roundIn(clamp(vr.x - marginsIn.left, 0, printableWidthIn));
+        const clippedTopTrim = Math.max(0, marginsIn.top - vr.y);
         const topIn = roundIn(Math.max(0, vr.y - marginsIn.top));
         const wIn = roundIn(clamp(vr.width, 0.01, printableWidthIn - leftIn));
-        const hIn = roundIn(Math.max(0.015, vr.height));
+        const hIn = roundIn(Math.max(0.015, vr.height - clippedTopTrim));
         headerRects.push({
           kind: 'Rectangle',
           name: `hdrRect_${idx + 1}`,
@@ -1005,11 +1008,18 @@ export class Flat2008TablixCompiler {
         .sort((a, b) => a.y - b.y || a.x - b.x);
 
       headerTexts.forEach((tr, idx) => {
-        const leftIn = roundIn(clamp(tr.x - marginsIn.left, 0, Math.max(0, printableWidthIn - 0.3)));
-        const topIn = roundIn(Math.max(ptToIn(1.5), tr.y - marginsIn.top));
-        const wIn = roundIn(clamp(tr.width + ptToIn(8), ptToIn(24), printableWidthIn - leftIn));
-        const hIn = roundIn(Math.max(ptToIn(12), tr.height + ptToIn(2)));
         const isRightHalf = tr.x - marginsIn.left > printableWidthIn * 0.45 && tr.x + tr.width - marginsIn.left > printableWidthIn * 0.72;
+        const padRightPt = isRightHalf ? 1.5 : 2;
+        const padLeftPt = 2;
+        let leftIn = roundIn(clamp(tr.x - marginsIn.left, 0, Math.max(0, printableWidthIn - 0.3)));
+        const topIn = roundIn(Math.max(0, tr.y - marginsIn.top));
+        let wIn = roundIn(clamp(tr.width + ptToIn(8), ptToIn(24), printableWidthIn - leftIn));
+        if (isRightHalf) {
+          const rightAnchorIn = clamp(tr.x + tr.width - marginsIn.left + ptToIn(padRightPt), ptToIn(24), printableWidthIn);
+          wIn = roundIn(clamp(tr.width + ptToIn(22), ptToIn(24), rightAnchorIn));
+          leftIn = roundIn(Math.max(0, rightAnchorIn - wIn));
+        }
+        const hIn = roundIn(Math.max(ptToIn(12), tr.height + ptToIn(2)));
         headerTextboxes.push({
           kind: 'Textbox',
           name: `txtHeader_${idx + 1}`,
@@ -1023,12 +1033,24 @@ export class Flat2008TablixCompiler {
             ...tr.style,
             textAlign: isRightHalf ? 'Right' : tr.style.textAlign ?? 'Left',
             verticalAlign: 'Top',
-            paddingPt: { top: 1, right: 2, bottom: 1, left: 2 },
+            paddingPt: { top: 1, right: padRightPt, bottom: 1, left: padLeftPt },
           },
           canGrow: true,
           zIndex: 2,
         });
       });
+
+      const p1DetailRegions = (p1?.regions ?? []).filter(
+        (r) =>
+          r.bandKind === 'Detail' &&
+          !(
+            r.type === 'vector_rect' &&
+            r.width >= (p1?.width ?? 8.27) - 0.15 &&
+            r.height >= (p1?.height ?? 11.69) - 0.15
+          )
+      );
+      const minDetailTopP1 =
+        p1DetailRegions.length > 0 ? Math.min(...p1DetailRegions.map((r) => r.y)) : Infinity;
 
       const maxItemBottom = Math.max(
         ptToIn(18),
@@ -1036,9 +1058,17 @@ export class Flat2008TablixCompiler {
         ...headerTextboxes.map((t) => t.topIn + t.heightIn),
         ...headerRects.map((r) => r.topIn + r.heightIn)
       );
-      const headerHeightIn = roundIn(clamp(maxItemBottom + ptToIn(4), cmToIn(0.8), cmToIn(3.2)));
-      const maxRawHeaderBottom = Math.max(...headerSourceRegions.map((r) => r.y + r.height));
-      bodyTopOriginIn = Math.max(marginsIn.top, maxRawHeaderBottom + ptToIn(2));
+      const maxHeaderCapIn =
+        minDetailTopP1 < Infinity
+          ? Math.max(cmToIn(0.6), minDetailTopP1 - marginsIn.top - ptToIn(0.4))
+          : cmToIn(3.2);
+      const headerHeightIn = roundIn(
+        clamp(maxItemBottom + ptToIn(0.5), cmToIn(0.6), Math.min(cmToIn(3.2), maxHeaderCapIn))
+      );
+      bodyTopOriginIn =
+        minDetailTopP1 < Infinity
+          ? roundIn(Math.min(marginsIn.top + headerHeightIn, Math.max(marginsIn.top, minDetailTopP1 - ptToIn(0.2))))
+          : roundIn(Math.max(marginsIn.top, marginsIn.top + headerHeightIn));
 
       pageHeaderSpec = {
         kind: 'PageHeader',
@@ -1109,13 +1139,14 @@ export class Flat2008TablixCompiler {
         .forEach((vr, idx) => {
           const leftIn = roundIn(clamp(vr.x - marginsIn.left, 0, printableWidthIn));
           const topIn = roundIn(Math.max(0, vr.y - footerBaseY + ptToIn(2)));
+          const maxVisibleH = Math.max(0.015, pageHeightIn - vr.y);
           footerRects.push({
             kind: 'Rectangle',
             name: `ftrRect_${idx + 1}`,
             leftIn,
             topIn,
             widthIn: roundIn(clamp(vr.width, 0.01, printableWidthIn - leftIn)),
-            heightIn: roundIn(Math.max(0.015, vr.height)),
+            heightIn: roundIn(clamp(vr.height, 0.015, maxVisibleH)),
             backgroundColor: vr.style.backgroundColor,
             borderColor: vr.style.borderColor,
             borderWidthPt: vr.style.borderWidthPt,
@@ -1138,10 +1169,15 @@ export class Flat2008TablixCompiler {
         );
         const hIn = roundIn(Math.max(ptToIn(12), tr.height + ptToIn(2)));
         const isRightAligned = tr.x - marginsIn.left > printableWidthIn * 0.55;
+        const rawRightRel = clamp(tr.x + tr.width - marginsIn.left, ptToIn(24), printableWidthIn);
+        const alignedLeftIn =
+          isRightAligned && counterExpr
+            ? roundIn(Math.max(0, rawRightRel - wIn))
+            : leftIn;
         footerTextboxes.push({
           kind: 'Textbox',
           name: counterExpr ? `txtPageNumber_${idx + 1}` : `txtFooter_${idx + 1}`,
-          leftIn: isRightAligned && counterExpr ? roundIn(Math.max(0, printableWidthIn - wIn)) : leftIn,
+          leftIn: alignedLeftIn,
           topIn,
           widthIn: wIn,
           heightIn: hIn,
@@ -1177,7 +1213,7 @@ export class Flat2008TablixCompiler {
       // Anchor PageFooter bottom-up height so (pageHeight - footerHeight + 2pt) aligns accurately with footerBaseY
       const exactAnchoredFooterH = pageHeightIn - footerBaseY + ptToIn(2);
       const footerHeightIn = roundIn(
-        clamp(Math.max(exactAnchoredFooterH, maxFtrBottom + ptToIn(2)), cmToIn(0.6), cmToIn(3.2))
+        clamp(Math.max(exactAnchoredFooterH, maxFtrBottom + ptToIn(0.5)), cmToIn(0.5), cmToIn(3.2))
       );
 
       pageFooterSpec = {
@@ -2230,7 +2266,8 @@ export class Flat2008TablixCompiler {
                 Boolean(activeTrack?.banner) ||
                 (activeTrack?.items.some(
                   (it) => it.kind === 'rect' && it.width >= (activeTrack?.widthIn ?? maxBudgetWidthIn) * 0.78 && it.height >= ptToIn(80)
-                ) ?? false);
+                ) ?? false) ||
+                trackItems.some((it) => it.kind === 'rect' || Boolean(it.region.style.borderColor));
 
               if (!trackHasContainerLock && isSubGroupHeader && activeTrack && countDenseRows(activeTrack.items) < 3) {
                 const priorRows = groupItemsIntoYRows(activeTrack.items);
@@ -2870,7 +2907,7 @@ export class Flat2008TablixCompiler {
       (it) =>
         it.kind === 'rect' &&
         it.width >= ptToIn(8) &&
-        it.height >= ptToIn(8) &&
+        it.height >= ptToIn(3.5) &&
         Boolean(it.region.style.backgroundColor || it.region.style.borderColor)
     );
     const contentItems = relItems.filter((it) => it.kind === 'text' || it.kind === 'image');
@@ -3044,7 +3081,42 @@ export class Flat2008TablixCompiler {
         weights,
         constraints
       );
-      isDataTable = this.detectStructuredDataTable(logicalRows, tableRects, Math.max(1, atomicColBoundaries.length - 1));
+      const resolvedNumCols = Math.max(1, atomicColBoundaries.length - 1);
+      for (const lr of logicalRows) {
+        if (!lr.subCellBoundsRel) continue;
+        const spanMap =
+          lr.spanOverrides ??
+          new WeakMap<PositionedItem, { startCol: number; endCol: number; centerAlign?: boolean }>();
+        for (const it of lr.items) {
+          const b = lr.subCellBoundsRel.get(it);
+          if (!b) continue;
+          let startCol = 0;
+          let bestStartDist = Infinity;
+          let snappedStart = false;
+          for (let c = 0; c < resolvedNumCols; c++) {
+            const dist = Math.abs(b.x0 - atomicColBoundaries[c]);
+            if (dist <= ptToIn(3.5) && dist < bestStartDist) {
+              bestStartDist = dist;
+              startCol = c;
+              snappedStart = true;
+            }
+          }
+          if (!snappedStart) {
+            for (let c = 0; c < resolvedNumCols; c++) {
+              if (b.x0 >= atomicColBoundaries[c] - ptToIn(1)) startCol = c;
+            }
+          }
+          let endCol = startCol;
+          for (let c = startCol; c < resolvedNumCols; c++) {
+            if (b.x1 > atomicColBoundaries[c] + ptToIn(3.5)) {
+              endCol = c;
+            }
+          }
+          spanMap.set(it, { startCol, endCol, centerAlign: b.centerAlign });
+        }
+        lr.spanOverrides = spanMap;
+      }
+      isDataTable = this.detectStructuredDataTable(logicalRows, tableRects, resolvedNumCols);
     }
 
     const numCols = Math.max(1, atomicColBoundaries.length - 1);
@@ -3618,6 +3690,22 @@ export class Flat2008TablixCompiler {
     };
   }
 
+  private isOuterPerimeterVLine(
+    ln: PositionedItem,
+    contentItems: PositionedItem[],
+    blockW: number,
+    contentSpanY: number
+  ): boolean {
+    const nearLeftEdge = ln.x <= ptToIn(14);
+    const nearRightEdge = ln.x >= blockW - ptToIn(14);
+    if (!nearLeftEdge && !nearRightEdge) return false;
+    if (contentSpanY > 0 && ln.height < Math.max(ptToIn(40), contentSpanY * 0.55)) return false;
+    const textItems = contentItems.filter((it) => it.kind === 'text');
+    if (nearLeftEdge && textItems.some((it) => it.x + it.width <= ln.x - ptToIn(2))) return false;
+    if (nearRightEdge && textItems.some((it) => it.x >= ln.x + ptToIn(2))) return false;
+    return true;
+  }
+
   private extractContainerSignature(
     contentItems: PositionedItem[],
     tableRects: PositionedItem[],
@@ -3633,7 +3721,8 @@ export class Flat2008TablixCompiler {
         ln.width <= ptToIn(3.5) &&
         ln.height >= ptToIn(12) &&
         ln.x >= ptToIn(4) &&
-        ln.x <= blockW - ptToIn(4)
+        ln.x <= blockW - ptToIn(4) &&
+        !this.isOuterPerimeterVLine(ln, contentItems, blockW, contentSpanY)
     );
     const effectiveRects = this.filterNonInsetGridRects(tableRects, vLines);
     const rectInteriorXs = clusterValues(
@@ -3761,14 +3850,14 @@ export class Flat2008TablixCompiler {
     sig: ContainerGeometricSignature,
     tableRectCount: number
   ): SolverStrategy {
-    if (sig.columnDensityDrop) {
-      return 'DENSITY_TRANSITION_SPLITTER';
-    }
     if (sig.hasEmbeddedSubGrid) {
       return 'KEY_VALUE_SUBGRID_FLATTENER';
     }
     if (sig.internalVLineCount >= 3 || (tableRectCount >= 4 && sig.internalVLineCount >= 1)) {
       return 'PLANAR_GRID_SOLVER';
+    }
+    if (sig.columnDensityDrop) {
+      return 'DENSITY_TRANSITION_SPLITTER';
     }
     if (sig.operatorColumnCount >= 1) {
       return 'HLINE_OPERATOR_EQUATION_SOLVER';
@@ -3825,10 +3914,17 @@ export class Flat2008TablixCompiler {
     const effectiveRects = this.filterNonInsetGridRects(tableRects, vLines);
     const rowBuckets = this.clusterItemsIntoRows(textItems, effectiveRects, weights);
 
-    // Track x0 starts that recur across >= 2 rows (true table/operator columns must never be merged across)
-    const allRowStarts = rowBuckets.flatMap((rb) => rb.items.map((it) => it.x));
-    const hasRecurringColumnAnchor = (x0: number): boolean =>
-      allRowStarts.filter((sx) => Math.abs(sx - x0) <= ptToIn(3.0)).length >= 2;
+    // Track x0 starts that recur across >= 2 nearby rows outside separate grid zones
+    const hasRecurringColumnAnchor = (x0: number, refY: number): boolean => {
+      let count = 0;
+      for (const rb of rowBuckets) {
+        if (Math.abs(rb.yTop - refY) > ptToIn(48)) continue;
+        if (rb.items.some((it) => Math.abs(it.x - x0) <= ptToIn(3.0))) {
+          count++;
+        }
+      }
+      return count >= 2;
+    };
 
     const mergedTexts: PositionedItem[] = [];
     for (const rb of rowBuckets) {
@@ -3843,11 +3939,24 @@ export class Flat2008TablixCompiler {
         const curTxt = (cur.region.text ?? '').trim();
         const nxtTxt = (nxt.region.text ?? '').trim();
         const gap = nxt.x - (cur.x + cur.width);
+        const sameInkColor = (c1?: string, c2?: string): boolean => {
+          const n1 = (c1 ?? '#000000').toUpperCase();
+          const n2 = (c2 ?? '#000000').toUpperCase();
+          if (n1 === n2) return true;
+          const m1 = n1.match(/^#([0-9A-F]{6})$/);
+          const m2 = n2.match(/^#([0-9A-F]{6})$/);
+          if (!m1 || !m2) return false;
+          const rgb1 = [parseInt(m1[1].slice(0, 2), 16), parseInt(m1[1].slice(2, 4), 16), parseInt(m1[1].slice(4, 6), 16)];
+          const rgb2 = [parseInt(m2[1].slice(0, 2), 16), parseInt(m2[1].slice(2, 4), 16), parseInt(m2[1].slice(4, 6), 16)];
+          const lum = (rgb: number[]) => (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+          const chroma = (rgb: number[]) => Math.max(...rgb) - Math.min(...rgb);
+          return lum(rgb1) <= 0.28 && lum(rgb2) <= 0.28 && chroma(rgb1) <= 40 && chroma(rgb2) <= 40;
+        };
         const sameStyle =
           Boolean(cur.region.style.bold) === Boolean(nxt.region.style.bold) &&
           Boolean(cur.region.style.italic) === Boolean(nxt.region.style.italic) &&
           Math.abs((cur.region.style.fontSizePt || 8.5) - (nxt.region.style.fontSizePt || 8.5)) <= 1.0 &&
-          (cur.region.style.color ?? '').toUpperCase() === (nxt.region.style.color ?? '').toUpperCase();
+          sameInkColor(cur.region.style.color, nxt.region.style.color);
         const crossesVLine = vLines.some(
           (v) =>
             v.x >= cur.x + cur.width - ptToIn(1) &&
@@ -3867,7 +3976,14 @@ export class Flat2008TablixCompiler {
           /^([:=])\s+/.test(nxtTxt) ||
           STANDALONE_MARKER_RE.test(curTxt) ||
           STANDALONE_MARKER_RE.test(nxtTxt);
-        const nxtAnchoredColumn = hasRecurringColumnAnchor(nxt.x);
+        const isJustifiedProseLine =
+          sorted.length >= 3 &&
+          !STANDALONE_MARKER_RE.test(curTxt) &&
+          !/^[:=]$/.test(curTxt) &&
+          !nxtIsOpOrMarker &&
+          !crossesVLine &&
+          !crossesRectWall;
+        const nxtAnchoredColumn = !isJustifiedProseLine && hasRecurringColumnAnchor(nxt.x, nxt.y);
 
         if (
           sameStyle &&
@@ -4545,6 +4661,13 @@ export class Flat2008TablixCompiler {
           });
           continue;
         }
+        if (STANDALONE_MARKER_RE.test(t0) && row.items[1].region.style.bold && t1.length <= 90) {
+          out.push({
+            ...row,
+            isClauseTitleRow: true,
+          });
+          continue;
+        }
       }
 
       out.push(row);
@@ -5056,8 +5179,14 @@ export class Flat2008TablixCompiler {
         const fillsColumnOrLowercaseCont =
           (colWidthIn !== undefined ? prev.width >= colWidthIn * 0.52 : prevTxt.length >= 16) ||
           /^[a-z]/.test(part);
+        const bothCentered =
+          colWidthIn !== undefined &&
+          prev.width < colWidthIn * 0.85 &&
+          Math.abs((prev.x + prev.width / 2) - (tp.x + tp.width / 2)) <= ptToIn(4.5) &&
+          Math.abs(prev.x - tp.x) > ptToIn(4.0);
         const isWrapCont =
           !sameLine &&
+          !bothCentered &&
           !isNumericOrParenStack &&
           fillsColumnOrLowercaseCont &&
           dyBase > 0 &&
@@ -5118,7 +5247,12 @@ export class Flat2008TablixCompiler {
   ): { atomicColBoundaries: number[]; logicalRows: LogicalRowBucket[] } | null {
     if (contentItems.length < 4) return null;
 
-    const vLines = lineItems.filter((ln) => ln.width <= ptToIn(3) && ln.height >= ptToIn(12));
+    const vLines = lineItems.filter(
+      (ln) =>
+        ln.width <= ptToIn(3) &&
+        ln.height >= ptToIn(12) &&
+        !this.isOuterPerimeterVLine(ln, contentItems, blockW, contentSpanY)
+    );
     const rawHLines = lineItems.filter((ln) => ln.height <= ptToIn(3) && ln.width >= ptToIn(8));
     // Merge collinear horizontal border segments sharing Y (<= 2pt) and small horizontal gap (<= 6pt)
     const sortedHLines = [...rawHLines].sort((a, b) => a.y - b.y || a.x - b.x);
@@ -5136,7 +5270,7 @@ export class Flat2008TablixCompiler {
     }
     const hLines = mergedHLines.filter((m) => m.x1 - m.x0 >= blockW * 0.55);
 
-    // Mode A activates only when explicit vertical dividers (>= 3 VLines or structured bordered table rects) exist
+    // Mode A activates only when explicit internal vertical dividers (>= 3 VLines or structured bordered table rects) exist
     if (vLines.length < 3 && tableRects.length < 4) return null;
 
     // Exclude decorative vector icon sub-rects & short icon strokes (< 42pt wide, zero enclosed text)
@@ -5206,6 +5340,19 @@ export class Flat2008TablixCompiler {
     if (gridXs.length < 4 || gridYs.length < 3) return null;
     const gridSpanY = gridYs[gridYs.length - 1] - gridYs[0];
     if (gridSpanY < Math.max(ptToIn(40), contentSpanY * 0.60)) return null;
+
+    // Reject Mode A when vertical grid lines/cells only occupy a localized sub-zone (< 55% of contentSpanY)
+    const verticalGridElems = [
+      ...gridVLines,
+      ...gridSourceRects.filter((rc) => rc.width < blockW * 0.85),
+    ];
+    if (verticalGridElems.length > 0 && contentSpanY > 0) {
+      const vMinY = Math.min(...verticalGridElems.map((e) => e.y));
+      const vMaxY = Math.max(...verticalGridElems.map((e) => e.y + e.height));
+      if (vMaxY - vMinY < contentSpanY * 0.55) {
+        return null;
+      }
+    }
 
     const expanded = this.expandMultilineItems(contentItems);
     const intervals: Array<[number, number]> = [];
@@ -5398,7 +5545,13 @@ export class Flat2008TablixCompiler {
     contentSpanY: number,
     weights: CompilerWeights = DEFAULT_COMPILER_WEIGHTS
   ): LogicalRowBucket[] {
-    const allVLines = lineItems.filter((ln) => ln.width <= ptToIn(3.5) && ln.height >= ptToIn(10));
+    const rowContentItems = rows.flatMap((r) => r.items);
+    const allVLines = lineItems.filter(
+      (ln) =>
+        ln.width <= ptToIn(3.5) &&
+        ln.height >= ptToIn(10) &&
+        !this.isOuterPerimeterVLine(ln, rowContentItems, blockW, contentSpanY)
+    );
     const effectiveRects = this.filterNonInsetGridRects(tableRects, allVLines);
     if (rows.length < 2 || (effectiveRects.length < 2 && allVLines.length < 2)) return rows;
 
@@ -5515,30 +5668,78 @@ export class Flat2008TablixCompiler {
         });
         if (rowItems.length === 0) continue;
 
+        const midY = (yA + yB) / 2;
+        const subNumCols = subGridXs.length - 1;
+        const activeSubAtRow = (xBoundary: number): boolean => {
+          if (xBoundary <= subGridXs[0] + ptToIn(2) || xBoundary >= subGridXs[subNumCols] - ptToIn(2)) return true;
+          const hasV = zVLines.some(
+            (vl) =>
+              Math.abs(clamp(vl.x, 0, blockW) - xBoundary) <= ptToIn(3) &&
+              vl.y - ptToIn(2) <= midY &&
+              midY <= vl.y + vl.height + ptToIn(2)
+          );
+          const hasR = zone.rects.some(
+            (rc) =>
+              rc.y - ptToIn(2) <= midY &&
+              midY <= rc.y + rc.height + ptToIn(2) &&
+              (Math.abs(clamp(rc.x, 0, blockW) - xBoundary) <= ptToIn(3) ||
+                Math.abs(clamp(rc.x + rc.width, 0, blockW) - xBoundary) <= ptToIn(3))
+          );
+          return hasV || hasR;
+        };
+
+        const rowGroupBounds: Array<{ x0: number; x1: number }> = [];
+        let curStart = 0;
+        for (let c = 1; c < subNumCols; c++) {
+          if (activeSubAtRow(subGridXs[c])) {
+            rowGroupBounds.push({ x0: subGridXs[curStart], x1: subGridXs[c] });
+            curStart = c;
+          }
+        }
+        rowGroupBounds.push({ x0: subGridXs[curStart], x1: subGridXs[subNumCols] });
+
         const byCol = new Map<number, PositionedItem[]>();
         for (const it of rowItems) {
           const cx = it.x + it.width / 2;
-          let col = 0;
-          for (let c = 0; c < subGridXs.length - 1; c++) {
-            if (cx >= subGridXs[c] - ptToIn(2) && cx <= subGridXs[c + 1] + ptToIn(2)) {
-              col = c;
+          let gIdx = 0;
+          for (let g = 0; g < rowGroupBounds.length; g++) {
+            if (cx >= rowGroupBounds[g].x0 - ptToIn(2) && cx <= rowGroupBounds[g].x1 + ptToIn(2)) {
+              gIdx = g;
               break;
             }
           }
-          const arr = byCol.get(col) ?? [];
+          const arr = byCol.get(gIdx) ?? [];
           arr.push(it);
-          byCol.set(col, arr);
+          byCol.set(gIdx, arr);
         }
 
+        const subCellBoundsRel = new WeakMap<PositionedItem, { x0: number; x1: number; centerAlign?: boolean }>();
         const mergedCells = Array.from(byCol.entries())
           .sort((a, b) => a[0] - b[0])
-          .map(([colIdx, list]) =>
-            this.mergeCellBucketItems(
-              list,
-              colIdx + 1 < subGridXs.length ? subGridXs[colIdx + 1] - subGridXs[colIdx] : undefined
-            )
-          );
-        const midY = (yA + yB) / 2;
+          .map(([gIdx, list]) => {
+            const grp = rowGroupBounds[gIdx];
+            const grpW = Math.max(ptToIn(8), grp.x1 - grp.x0);
+            const merged = this.mergeCellBucketItems(list, grpW);
+            const grpCenterX = (grp.x0 + grp.x1) / 2;
+            const minTX = Math.min(...list.map((i) => i.x));
+            const maxTX = Math.max(...list.map((i) => i.x + i.width));
+            const spanW = maxTX - minTX;
+            const textCenterX = (minTX + maxTX) / 2;
+            const leftInset = minTX - grp.x0;
+            const rightInset = grp.x1 - maxTX;
+            const isCentered =
+              Math.abs(textCenterX - grpCenterX) <= ptToIn(4.5) &&
+              spanW < grpW * 0.85 &&
+              leftInset > ptToIn(3.0) &&
+              rightInset > ptToIn(3.0) &&
+              Math.abs(leftInset - rightInset) <= ptToIn(7);
+            subCellBoundsRel.set(merged, {
+              x0: grp.x0,
+              x1: grp.x1,
+              centerAlign: isCentered,
+            });
+            return merged;
+          });
         const rowRects = zone.rects.filter(
           (rc) => midY >= rc.y - ptToIn(2) && midY <= rc.y + rc.height + ptToIn(2)
         );
@@ -5550,6 +5751,7 @@ export class Flat2008TablixCompiler {
           rects: rowRects,
           isHeaderRow: k === 0 && (mergedCells.every((it) => it.region.style.bold) || rowRects.some((rc) => Boolean(rc.region.style.backgroundColor))),
           isSubTableRow: true,
+          subCellBoundsRel,
         });
       }
 
@@ -6331,48 +6533,6 @@ export class Flat2008TablixCompiler {
       vSegs.push({ x: rc.x + rc.width, y0: rc.y, y1: rc.y + rc.height, color: col, widthPt: wPt });
     }
 
-    // [R-B-BOX]: Perimeter-only Solid on full-section outer frame boxes (plus any interior wide HLines)
-    if (!isDataTable && outerFrameRects.length > 0) {
-      const frameColor = outerFrameRects[0].region.style.borderColor ?? '#94A3B8';
-      const frameWidthPt = Math.max(0.5, outerFrameRects[0].region.style.borderWidthPt ?? 0.5);
-      const solidFrame: CellBorderEdge = { style: 'Solid', color: frameColor, widthPt: frameWidthPt };
-
-      for (let rIdx = firstBodyIdx; rIdx <= lastBodyIdx; rIdx++) {
-        const lrIdx = rIdx - firstBodyIdx;
-        const lr = logicalRows[lrIdx];
-        const prevLr = lrIdx > 0 ? logicalRows[lrIdx - 1] : undefined;
-        const row = tablixRows[rIdx];
-        for (const cell of row.cells) {
-          if (cell.skipBecauseMerged || cell.content.kind !== 'Textbox') continue;
-          const cx0 = atomicBoundaries[cell.colIndex] ?? 0;
-          const cx1 = atomicBoundaries[Math.min(numCols, cell.colIndex + cell.colSpan)] ?? cx0;
-          let topEdge: CellBorderEdge = rIdx === firstBodyIdx ? solidFrame : noneEdge;
-          if (rIdx > firstBodyIdx && lr && prevLr) {
-            const gapH = hSegs.find(
-              (h) =>
-                h.y >= prevLr.yBottom - ptToIn(2) &&
-                h.y <= lr.yTop + ptToIn(2) &&
-                Math.min(cx1, h.x1) - Math.max(cx0, h.x0) >= Math.max(ptToIn(4), (cx1 - cx0) * 0.7)
-            );
-            if (gapH) {
-              topEdge = { style: 'Solid', color: gapH.color, widthPt: gapH.widthPt };
-            }
-          }
-          cell.content.style.borderEdges = {
-            top: topEdge,
-            bottom: rIdx === lastBodyIdx ? solidFrame : noneEdge,
-            left: cell.colIndex === 0 ? solidFrame : noneEdge,
-            right: cell.colIndex + cell.colSpan >= numCols ? solidFrame : noneEdge,
-          };
-        }
-      }
-      return;
-    }
-
-    if (hSegs.length === 0 && vSegs.length === 0) {
-      return;
-    }
-
     const posTolIn = ptToIn(2.5);
     const findHMatch = (yMin: number, yMax: number, x0: number, x1: number): CellBorderEdge | undefined => {
       const spanX = Math.max(ptToIn(4), x1 - x0);
@@ -6406,6 +6566,69 @@ export class Flat2008TablixCompiler {
       }
       return best ? { style: 'Solid', color: best.seg.color, widthPt: best.seg.widthPt } : undefined;
     };
+
+    // [R-B-BOX]: Perimeter-only Solid on full-section outer frame boxes (while preserving interior cell grid lines on sub-table rows)
+    if (!isDataTable && outerFrameRects.length > 0) {
+      const frameColor = outerFrameRects[0].region.style.borderColor ?? '#94A3B8';
+      const frameWidthPt = Math.max(0.5, outerFrameRects[0].region.style.borderWidthPt ?? 0.5);
+      const solidFrame: CellBorderEdge = { style: 'Solid', color: frameColor, widthPt: frameWidthPt };
+
+      for (let rIdx = firstBodyIdx; rIdx <= lastBodyIdx; rIdx++) {
+        const lrIdx = rIdx - firstBodyIdx;
+        const lr = logicalRows[lrIdx];
+        const prevLr = lrIdx > 0 ? logicalRows[lrIdx - 1] : undefined;
+        const row = tablixRows[rIdx];
+        for (const cell of row.cells) {
+          if (cell.skipBecauseMerged || cell.content.kind !== 'Textbox') continue;
+          const cx0 = atomicBoundaries[cell.colIndex] ?? 0;
+          const cx1 = atomicBoundaries[Math.min(numCols, cell.colIndex + cell.colSpan)] ?? cx0;
+          if (lr?.isSubTableRow) {
+            const topEdge =
+              findHMatch(lr.yTop, lr.yTop, cx0, cx1) ??
+              (rIdx === firstBodyIdx ? solidFrame : noneEdge);
+            const botEdge =
+              findHMatch(lr.yBottom, lr.yBottom, cx0, cx1) ??
+              (rIdx === lastBodyIdx ? solidFrame : noneEdge);
+            const leftEdge =
+              findVMatch(cx0, lr.yTop, lr.yBottom) ??
+              (cell.colIndex === 0 ? solidFrame : noneEdge);
+            const rightEdge =
+              findVMatch(cx1, lr.yTop, lr.yBottom) ??
+              (cell.colIndex + cell.colSpan >= numCols ? solidFrame : noneEdge);
+            cell.content.style.borderEdges = {
+              top: topEdge,
+              bottom: botEdge,
+              left: leftEdge,
+              right: rightEdge,
+            };
+            continue;
+          }
+          let topEdge: CellBorderEdge = rIdx === firstBodyIdx ? solidFrame : noneEdge;
+          if (rIdx > firstBodyIdx && lr && prevLr) {
+            const gapH = hSegs.find(
+              (h) =>
+                h.y >= prevLr.yBottom - ptToIn(2) &&
+                h.y <= lr.yTop + ptToIn(2) &&
+                Math.min(cx1, h.x1) - Math.max(cx0, h.x0) >= Math.max(ptToIn(4), (cx1 - cx0) * 0.7)
+            );
+            if (gapH) {
+              topEdge = { style: 'Solid', color: gapH.color, widthPt: gapH.widthPt };
+            }
+          }
+          cell.content.style.borderEdges = {
+            top: topEdge,
+            bottom: rIdx === lastBodyIdx ? solidFrame : noneEdge,
+            left: cell.colIndex === 0 ? solidFrame : noneEdge,
+            right: cell.colIndex + cell.colSpan >= numCols ? solidFrame : noneEdge,
+          };
+        }
+      }
+      return;
+    }
+
+    if (hSegs.length === 0 && vSegs.length === 0) {
+      return;
+    }
 
     for (let rIdx = firstBodyIdx; rIdx <= lastBodyIdx; rIdx++) {
       const lrIdx = rIdx - firstBodyIdx;

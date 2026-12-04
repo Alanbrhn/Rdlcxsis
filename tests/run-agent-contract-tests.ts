@@ -134,6 +134,36 @@ async function runAgentContractTests() {
   assert.strictEqual(parsedInspect.data.productCode, 'MFA');
   console.log('[PASS] Read-only CLI tools (tools, inspect) & untrusted data framing verified');
 
+  // 8. Sectioning engine fail-closed host bridge & explicit provider config check
+  assert.strictEqual(defaultCfg.sectioning.mode, 'mock_deterministic');
+  const { createSectioningLlmProvider } = await import('../src/engine/sectioning/sectioningLlmProvider.ts');
+  const unconfiguredHostProvider = createSectioningLlmProvider(
+    { ...defaultCfg.sectioning, mode: 'host_bridge' },
+    logger,
+    undefined
+  );
+  let hostRejected = false;
+  try {
+    await unconfiguredHostProvider.reasonBatch({
+      documentName: 'ContractCheck',
+      pageCount: 1,
+      batchPageNumbers: [1],
+      untrustedEnvelope: wrapUntrustedData('pdf', 'ContractCheck', {
+        documentName: 'ContractCheck',
+        totalPages: 1,
+        batchPageNumbers: [1],
+        pages: [],
+      }),
+      previousSections: [],
+      knownRegionIds: new Set(),
+    });
+  } catch (err) {
+    hostRejected =
+      err instanceof ReportGenError && err.code === ReportGenErrorCode.SECURITY_VIOLATION;
+  }
+  assert.strictEqual(hostRejected, true, 'host_bridge without explicit runtime bridge must fail closed');
+  console.log('[PASS] Sectioning host_bridge fail-closed contract verified');
+
   console.log('=== All Deterministic Zero-AI Operating Contract Tests PASSED ===');
 }
 

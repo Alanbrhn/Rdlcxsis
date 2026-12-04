@@ -231,7 +231,8 @@ function inferFontFlags(fontName: string, loadedFontName?: string): {
 const TOP_HEADER_FRACTION = 0.13;
 const BOTTOM_FOOTER_FRACTION = 0.11;
 const GENERIC_PAGE_COUNTER_RE =
-  /^(?:(?:.*?\s)?\b\d+\s*(?:\/|of|dari|from|sur|von)\s*\d+\b.*|(?:page|hal\.?|halaman|p\.?|pg\.?|seite)\s*\d+(?:\s*(?:\/|of|dari|from|sur|von)\s*\d+)?|\d{1,3})$/i;
+  /^(?:(?:.*?\s)?\b\d+\s*(?:\/|of|dari|from|sur|von)\s*\d+\b.*|(?:page|hal\.?|halaman|p\.?|pg\.?|seite)\s*\d+(?:\s*(?:\/|of|dari|from|sur|von)\s*\d+)?)$/i;
+const BARE_PAGE_NUM_RE = /^\d{1,3}$/;
 
 function normalizeChromeSignature(text: string): string {
   return text
@@ -943,16 +944,33 @@ export class PdfAnalyzer {
       let detectedFooterTopIn = Infinity;
       let detectedFooterTextTopIn = Infinity;
 
+      const isPageEnvelopeRect = (
+        vr: RawVectorRect,
+        pageWIn: number,
+        pageHIn: number
+      ): boolean =>
+        vr.y + vr.height > pageHIn + 0.05 ||
+        (vr.width >= pageWIn * 0.90 && vr.height >= 0.45);
+
+      const isPureWhiteBackgroundBox = (vr: RawVectorRect): boolean =>
+        Boolean(vr.fillColor && vr.fillColor.toUpperCase() === '#FFFFFF' && !vr.strokeColor);
+
       if (numPages >= 2) {
         for (const p of rawPages) {
           for (const ln of p.mergedLines) {
             if (isTopMarginZone(ln.y, ln.height, p.heightIn) && countTextRepeatsAcrossPages(ln, 'top') >= minRepeatPages) {
               detectedHeaderBottomIn = Math.max(detectedHeaderBottomIn, ln.y + ln.height);
             }
+            const trimmedLn = ln.text.trim();
+            const isExplicitCounter = GENERIC_PAGE_COUNTER_RE.test(trimmedLn);
+            const isRepeatingFooterLine = countTextRepeatsAcrossPages(ln, 'bottom') >= minRepeatPages;
+            const isBareBottomPageNum =
+              BARE_PAGE_NUM_RE.test(trimmedLn) &&
+              ln.y >= p.heightIn * (1 - 0.065) &&
+              isRepeatingFooterLine;
             if (
               isBottomMarginZone(ln.y, ln.height, p.heightIn) &&
-              (GENERIC_PAGE_COUNTER_RE.test(ln.text.trim()) ||
-                countTextRepeatsAcrossPages(ln, 'bottom') >= minRepeatPages)
+              (isExplicitCounter || isBareBottomPageNum || (!BARE_PAGE_NUM_RE.test(trimmedLn) && isRepeatingFooterLine))
             ) {
               detectedFooterTextTopIn = Math.min(detectedFooterTextTopIn, ln.y);
             }
@@ -962,6 +980,9 @@ export class PdfAnalyzer {
 
         for (const p of rawPages) {
           for (const vr of p.vectorRects) {
+            if (isPageEnvelopeRect(vr, p.widthIn, p.heightIn) || isPureWhiteBackgroundBox(vr)) {
+              continue;
+            }
             if (
               isTopMarginZone(vr.y, vr.height, p.heightIn) &&
               countBoxRepeatsAcrossPages(vr.x, vr.y, vr.width, vr.height, 'top') >= minRepeatPages
@@ -1009,7 +1030,12 @@ export class PdfAnalyzer {
         // Single-page PDF: detect bottom page counter or a compact left-side top logo strip separated above body
         const p1Raw = rawPages[0];
         for (const ln of p1Raw.mergedLines) {
-          if (isBottomMarginZone(ln.y, ln.height, p1Raw.heightIn) && GENERIC_PAGE_COUNTER_RE.test(ln.text.trim())) {
+          const trimmedLn = ln.text.trim();
+          if (
+            isBottomMarginZone(ln.y, ln.height, p1Raw.heightIn) &&
+            (GENERIC_PAGE_COUNTER_RE.test(trimmedLn) ||
+              (BARE_PAGE_NUM_RE.test(trimmedLn) && ln.y >= p1Raw.heightIn * (1 - 0.065)))
+          ) {
             detectedFooterTopIn = Math.min(detectedFooterTopIn, ln.y);
           }
         }
@@ -1050,13 +1076,18 @@ export class PdfAnalyzer {
         if (
           detectedHeaderBottomIn > 0 &&
           yIn < maxAllowedHeaderBottomIn &&
-          yIn + hIn <= detectedHeaderBottomIn + 6 / PT_PER_INCH
+          yIn < detectedHeaderBottomIn - 0.5 / PT_PER_INCH &&
+          yIn + hIn <= detectedHeaderBottomIn + 1.5 / PT_PER_INCH
         ) {
           return 'Header';
         }
+        const trimmedText = text?.trim() ?? '';
         if (
           isBottomMarginZone(yIn, hIn, pageHIn) &&
-          ((text && GENERIC_PAGE_COUNTER_RE.test(text.trim())) || yIn >= detectedFooterTopIn - 4 / PT_PER_INCH)
+          ((trimmedText.length > 0 &&
+            (GENERIC_PAGE_COUNTER_RE.test(trimmedText) ||
+              (BARE_PAGE_NUM_RE.test(trimmedText) && yIn >= pageHIn * (1 - 0.065) && yIn >= detectedFooterTopIn - 2 / PT_PER_INCH))) ||
+            yIn >= detectedFooterTopIn - 2 / PT_PER_INCH)
         ) {
           return 'Footer';
         }
@@ -1097,13 +1128,20 @@ export class PdfAnalyzer {
           for (const vr of candBundle.vectorRects) {
             const isThinFullRule = vr.width >= candBundle.widthIn * 0.65 && vr.height <= 0.05;
             const isFullWidthBar = vr.width >= candBundle.widthIn * 0.65;
+            const isThinEdgeStroke = vr.width <= 0.03 || vr.height <= 0.03;
+            const isFullHeightChromeBorder =
+              (!vr.fillColor || vr.fillColor.toUpperCase() === '#FFFFFF') &&
+              vr.height >= Math.max(0.4, detectedHeaderBottomIn * 0.85);
+            const hasColoredFill = Boolean(vr.fillColor && vr.fillColor.toUpperCase() !== '#FFFFFF');
             if (
               !isThinFullRule &&
               !isFullWidthBar &&
+              !isThinEdgeStroke &&
+              !isFullHeightChromeBorder &&
               classifyBandForBox(vr.x, vr.y, vr.width, vr.height, candBundle.heightIn) === 'Header' &&
               vr.x < leftZoneLimitIn &&
               vr.width < leftZoneLimitIn &&
-              (Boolean(vr.fillColor && vr.fillColor.toUpperCase() !== '#FFFFFF') || vr.height >= 0.08)
+              (hasColoredFill || (vr.width >= 0.05 && vr.height >= 0.08))
             ) {
               logoCandidateBoxes.push({ x: vr.x, y: vr.y, width: vr.width, height: vr.height });
             }
@@ -1142,7 +1180,11 @@ export class PdfAnalyzer {
           const x = Math.max(0, gx1 - padPt);
           const y = Math.max(0, gy1 - padPt);
           const w = Math.min(candBundle.widthIn - x, gx2 - gx1 + padPt * 2);
-          const h = Math.min(candBundle.heightIn - y, gy2 - gy1 + padPt * 2);
+          const maxSafeBottomIn = Math.min(
+            candBundle.heightIn,
+            Math.max(y + 0.1, detectedHeaderBottomIn - 1.0 / PT_PER_INCH)
+          );
+          const h = Math.max(0.05, Math.min(maxSafeBottomIn - y, gy2 - gy1 + padPt * 2));
 
           if (w >= 0.15 && h >= 0.1) {
             logoTemplateIdx = pageIdx;
@@ -1578,10 +1620,24 @@ export class PdfAnalyzer {
       return bestColor;
     };
 
-    const thinHorizLines = vectorRects.filter((r) => r.height <= 0.03 && r.width >= 0.1);
-    const hasUnderlineBelow = (x: number, yBottom: number, width: number): boolean => {
+    const isLightRuleHex = (hex?: string): boolean => {
+      if (!hex) return false;
+      const m = hex.trim().toUpperCase().match(/^#([0-9A-F]{6})$/);
+      if (!m) return false;
+      const r = parseInt(m[1].slice(0, 2), 16) / 255;
+      const g = parseInt(m[1].slice(2, 4), 16) / 255;
+      const b = parseInt(m[1].slice(4, 6), 16) / 255;
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.62;
+    };
+    const thinHorizLines = vectorRects.filter((r) => r.height <= 0.025 && r.width >= 0.06);
+    const hasUnderlineBelow = (x: number, yBaseline: number, width: number, textColor: string): boolean => {
+      const targetY = yBaseline + 0.015;
+      const textIsDark = !isLightRuleHex(textColor);
       return thinHorizLines.some((ln) => {
-        if (Math.abs(ln.y - yBottom) > 0.045) return false;
+        if (Math.abs(ln.y - targetY) > 0.022) return false;
+        const ruleColor = ln.fillColor ?? ln.strokeColor;
+        if (textIsDark && isLightRuleHex(ruleColor)) return false;
+        if (ln.width > Math.max(width * 1.35 + 0.04, width + 0.25)) return false;
         const overlap = Math.min(x + width, ln.x + ln.width) - Math.max(x, ln.x);
         return overlap >= Math.min(width, ln.width) * 0.72;
       });
@@ -1602,6 +1658,7 @@ export class PdfAnalyzer {
       const loadedName = styles[it.fontName]?.fontFamily;
       const flags = inferFontFlags(it.fontName, loadedName);
       const normText = normalizeLigatures(it.str);
+      const textColor = matchTextColor(xIn, yBaselineIn);
       return {
         text: normText,
         x: xIn,
@@ -1615,8 +1672,8 @@ export class PdfAnalyzer {
         fontFamily: flags.family,
         bold: flags.bold,
         italic: flags.italic,
-        underline: hasUnderlineBelow(xIn, yBaselineIn + 0.02, widthIn),
-        color: matchTextColor(xIn, yBaselineIn),
+        underline: hasUnderlineBelow(xIn, yBaselineIn, widthIn, textColor),
+        color: textColor,
         brokenGlyph: hasBrokenGlyphs(normText),
       };
     });
@@ -1746,12 +1803,16 @@ export class PdfAnalyzer {
         const lastRun = prev.runs[prev.runs.length - 1];
         const parenToAlnum =
           /\)$/.test(lastRun.text.trimEnd()) && /^[A-Za-z0-9]/.test(curTextFixed.trimStart());
+        const punctToLetter =
+          /[.,;:?!]$/.test(lastRun.text.trimEnd()) &&
+          /^[A-Za-z]/.test(curTextFixed.trimStart()) &&
+          gapPt > 0.35;
         const insideParenEdge =
           /\($/.test(lastRun.text) || /^\)/.test(curTextFixed);
         const needsSpace =
           !lastRun.text.endsWith(' ') &&
           !curTextFixed.startsWith(' ') &&
-          (parenToAlnum || (!insideParenEdge && gapPt > prev.fontSizePt * weights.spaceGapRatio));
+          (parenToAlnum || punctToLetter || (!insideParenEdge && gapPt > prev.fontSizePt * weights.spaceGapRatio));
         const spacer = needsSpace ? ' ' : '';
 
         const sameRunStyle =

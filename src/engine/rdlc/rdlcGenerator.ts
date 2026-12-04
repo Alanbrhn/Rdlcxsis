@@ -564,9 +564,10 @@ ${indent}</Rectangle>`;
 
     return effectiveRuns
       .map((run) => {
+        const rawText = run.text ?? '';
         const val = run.parameterName
           ? `=Parameters!${escapeXml(run.parameterName)}.Value`
-          : escapeXml(run.text);
+          : escapeXml(rawText);
         const underlineTag = run.underline
           ? `\n${indent}    <TextDecoration>Underline</TextDecoration>`
           : '';

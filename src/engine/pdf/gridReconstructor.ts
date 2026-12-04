@@ -134,10 +134,10 @@ export class GridReconstructor {
 
       const txt = r.text.trim();
 
-      // Top title or page footer
+      // Top body title or bottom footnote text: keep existing bandKind from Layer 1
+      // (Layer 1 Pass 2 already classifies true repeating headers/footers and page counters).
       if (r.y < 1.2 && r.style.fontSizePt >= maxFontPt - 1 && r.style.bold) {
         r.semanticRole = 'reportTitle';
-        r.bandKind = 'Header';
         r.confidence = 0.96;
         r.isAmbiguous = false;
         continue;
@@ -145,7 +145,6 @@ export class GridReconstructor {
 
       if (r.y > page.height - 1.0 && /page\s+\d+|confidential|copyright|generated/i.test(txt)) {
         r.semanticRole = 'footerText';
-        r.bandKind = 'Footer';
         r.confidence = 0.95;
         r.isAmbiguous = false;
         continue;

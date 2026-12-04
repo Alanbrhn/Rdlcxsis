@@ -2,8 +2,8 @@
 import fs from 'fs';
 import path from 'path';
 import { ReportGenAgent } from '../engine/agent/reportGenAgent.ts';
-import { loadConfig } from '../engine/core/config.ts';
-import { LogicTestCase, ReportGenError } from '../engine/core/types.ts';
+import { loadConfig, resolveSafeSubpath } from '../engine/core/config.ts';
+import { LogicTestCase, ReportGenError, SectionProviderMode } from '../engine/core/types.ts';
 import { wrapUntrustedData } from '../engine/core/untrustedContent.ts';
 import { createReportGenServices, MCP_TOOL_CATALOG } from '../engine/mcp/mcpTools.ts';
 import { RdlcValidator } from '../engine/rdlc/rdlcValidator.ts';
@@ -14,8 +14,9 @@ function printHelp(): void {
 Usage:
   reportgen tools [--category <READ_ONLY|VALIDATION|PROPOSAL|MUTATION>]
   reportgen analyze <input.pdf> [--out <layout.json>] [--stdout]
+  reportgen section <input.pdf> [--output <relDir>] [--schema <2008|2016>] [--provider <mock_deterministic|host_bridge>] [--stdout]
   reportgen inspect [--rdlc <file.rdlc>] [--vb <file.vb>] [--excel <file.xlsx>]
-  reportgen generate <input.pdf> [--project <dir>] [--output <relDir>] [--schema <2008|2016>] [--existing-rdlc <file>] [--existing-vb <file>] [--excel <file>] [--dry-run] [--force]
+  reportgen generate <input.pdf> [--project <dir>] [--output <relDir>] [--schema <2008|2016>] [--sectioned] [--existing-rdlc <file>] [--existing-vb <file>] [--excel <file>] [--dry-run] [--force]
   reportgen preview <outputDir>
   reportgen render-preview <outputDirOrRdlcFile> [--out <preview.html>] [--stdout]
   reportgen render-pdf <outputDirOrRdlcFile> [--out <preview.pdf>]
@@ -158,6 +159,79 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (command === 'section') {
+    const pdfPath = args[1];
+    if (!pdfPath || !fs.existsSync(pdfPath)) {
+      throw new Error(`Input PDF not found: ${pdfPath ?? '(missing)'}`);
+    }
+    const pdfBytes = new Uint8Array(fs.readFileSync(pdfPath));
+    const docName = path.basename(pdfPath, path.extname(pdfPath));
+    const schemaFlag = getFlagValue(args, '--schema');
+    const schemaVersion: '2008' | '2016' = schemaFlag === '2016' ? '2016' : '2008';
+    const providerFlag = getFlagValue(args, '--provider');
+    const providerMode: SectionProviderMode =
+      providerFlag === 'host_bridge' ? 'host_bridge' : 'mock_deterministic';
+    const relOutput = getFlagValue(args, '--output') ?? path.join(config.project.outputPath, docName);
+    const safeOutputDir = resolveSafeSubpath(process.cwd(), relOutput);
+
+    const rawLayout = await services.pdfAnalyzer.analyzeBuffer(pdfBytes, docName, config.pdf.dpi);
+    const reconstructed = services.gridReconstructor.reconstruct(rawLayout, config.pdf.coordinateTolerance);
+    const secOut = await services.pdfSectioningEngine.execute({
+      pdfBytes,
+      layoutModel: reconstructed,
+      documentName: docName,
+      schemaVersion,
+      config,
+      logger: services.logger,
+      tablixBuilder: services.tablixBuilder,
+      rdlcGenerator: services.rdlcGenerator,
+      vbGenerator: services.vbGenerator,
+      visualDiff: services.visualDiff,
+      providerConfigOverride: { mode: providerMode },
+      writeOutputDir: args.includes('--stdout') ? undefined : safeOutputDir,
+    });
+
+    const summary = {
+      documentName: docName,
+      schemaVersion,
+      providerMetadata: secOut.result.providerMetadata,
+      sharedChrome: {
+        rdlcRelativePath: secOut.result.sharedChrome.rdlcRelativePath,
+        rdlcValid: secOut.result.sharedChrome.rdlcValidation.valid,
+        headerRegionCount: secOut.result.sharedChrome.headerRegionIds.length,
+        footerRegionCount: secOut.result.sharedChrome.footerRegionIds.length,
+      },
+      sectionCount: secOut.result.sections.length,
+      sections: secOut.result.sections.map((s) => ({
+        sectionId: s.sectionId,
+        sectionTitle: s.sectionTitle,
+        sectionType: s.sectionType,
+        parentSectionId: s.parentSectionId,
+        continuationOf: s.continuationOf,
+        track: s.track,
+        pageNumbers: s.pageNumbers,
+        confidence: s.confidence,
+        requiresReview: s.requiresReview,
+      })),
+      generatedSectionFiles: secOut.result.generatedSections.map((g) => ({
+        sectionId: g.sectionId,
+        relativePath: g.relativePath,
+        rdlcValid: g.rdlcValidation.valid,
+      })),
+      validation: secOut.result.validation,
+      overlayCount: secOut.result.overlays.length,
+      writtenFiles: secOut.result.writtenFiles,
+    };
+
+    if (args.includes('--stdout')) {
+      console.log(JSON.stringify(summary, null, 2));
+      return;
+    }
+    console.log(`Sectioned artifacts written to: ${safeOutputDir}`);
+    secOut.result.writtenFiles.forEach((f) => console.log(`  - ${f}`));
+    return;
+  }
+
   if (command === 'generate') {
     const pdfPath = args[1];
     if (!pdfPath || !fs.existsSync(pdfPath)) {
@@ -173,6 +247,8 @@ async function main(): Promise<void> {
     const schemaVersion: '2008' | '2016' = schemaFlag === '2016' ? '2016' : '2008';
     const force = args.includes('--force');
     const dryRun = args.includes('--dry-run');
+    const sectioned = args.includes('--sectioned');
+    const safeSectionOutputDir = sectioned && !dryRun ? resolveSafeSubpath(projectRoot, relOutput) : undefined;
 
     const agent = new ReportGenAgent(services);
     const result = await agent.execute({
@@ -184,6 +260,12 @@ async function main(): Promise<void> {
       existingVbFileName: existingVbPath ? path.basename(existingVbPath) : undefined,
       excelBytes: excelPath ? fs.readFileSync(excelPath) : undefined,
       schemaVersion,
+      sectioning: sectioned
+        ? {
+            enabled: true,
+            writeOutputDir: safeSectionOutputDir,
+          }
+        : undefined,
     });
 
     if (dryRun) {

@@ -724,6 +724,75 @@ export interface FrontendPipelineResult {
   finalized: boolean;
   agentIterations: number;
   calibrationSummary?: CalibrationRunSummary;
+  sectioningResult?: FrontendSectioningResult;
+}
+
+export interface FrontendSectioningResult {
+  enabled: boolean;
+  documentName: string;
+  schemaVersion: '2008' | '2016';
+  providerMetadata: {
+    mode: string;
+    providerId: string;
+    modelId: string;
+    isMockProvider: boolean;
+    liveLlmExecuted: boolean;
+    note: string;
+  };
+  sharedChrome: {
+    headerRegionIds: string[];
+    footerRegionIds: string[];
+    rdlcFileName: string;
+    rdlcRelativePath: string;
+    rdlcXml: string;
+    rdlcSha256: string;
+    rdlcValidation: {
+      valid: boolean;
+      checkedRules: number;
+      errors: Array<{ ruleId: string; severity: string; message: string; location?: string }>;
+      warnings: Array<{ ruleId: string; severity: string; message: string; location?: string }>;
+    };
+  };
+  sections: Array<{
+    sectionId: string;
+    sectionTitle: string;
+    sectionType: string;
+    parentSectionId?: string;
+    track: string;
+    pageNumbers: number[];
+    confidence: number;
+    isGreenAnchored?: boolean;
+  }>;
+  generatedSections: Array<{
+    sectionId: string;
+    sectionTitle: string;
+    sectionType: string;
+    parentSectionId?: string;
+    pageNumbers: number[];
+    fileName: string;
+    relativePath: string;
+    rdlcXml: string;
+    rdlcSha256: string;
+    rdlcValidation: {
+      valid: boolean;
+      checkedRules: number;
+      errors: Array<{ ruleId: string; severity: string; message: string; location?: string }>;
+      warnings: Array<{ ruleId: string; severity: string; message: string; location?: string }>;
+    };
+  }>;
+  validation: {
+    valid: boolean;
+    totalSections: number;
+    totalAssignedRegions: number;
+    totalBodyRegions: number;
+    sharedChromeRegions: number;
+    missingContentRegionIds: string[];
+    duplicateRegionIds: string[];
+    overlapPairs: Array<{ pageNumber: number; sectionA: string; sectionB: string; intersectionAreaIn2: number }>;
+    outOfBoundsRegionIds: string[];
+    chromeLeakRegionIds: string[];
+    issues: Array<{ issueId: string; kind: string; severity: string; pageNumber: number; message: string }>;
+  };
 }
 
 export interface MlTrainingEpoch {
@@ -767,8 +836,13 @@ export type PipelineStageId =
   | 'queued'
   | 'analyze_pdf'
   | 'reconstruct_grid'
+  | 'llm_sectioning'
+  | 'section_bounds'
+  | 'continuation_resolve'
+  | 'section_validation'
   | 'parity_calibration'
   | 'compile_artifacts'
+  | 'overlay_render'
   | 'logic_tests'
   | 'render_pdf'
   | 'visual_diff'

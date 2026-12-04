@@ -17,6 +17,14 @@ validation:
     high: 0.90
     medium: 0.70
 
+sectioning:
+  mode: mock_deterministic
+  providerId: deterministic-mock-sectioner
+  modelId: sectioner-deterministic-v1
+  maxCallsPerDocument: 12
+  batchPageWindow: 2
+  ambiguityConfidenceThreshold: 0.70
+
 security:
   allowedInputDirs:
     - samples

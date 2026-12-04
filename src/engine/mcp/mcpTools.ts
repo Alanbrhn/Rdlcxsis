@@ -12,6 +12,7 @@ import { SkillManager } from '../skills/skillManager.ts';
 import { LogicTestRunner } from '../testing/logicTestRunner.ts';
 import { ReportViewerRenderer, VisualDiffEngine } from '../testing/visualDiff.ts';
 import { VbGenerator } from '../vb/vbGenerator.ts';
+import { PdfSectioningEngine } from '../sectioning/pdfSectioningEngine.ts';
 
 export type AgentToolCategory = 'READ_ONLY' | 'VALIDATION' | 'PROPOSAL' | 'MUTATION';
 export type AgentToolRisk = 'low' | 'medium' | 'high';
@@ -88,6 +89,16 @@ export const MCP_TOOL_CATALOG: McpToolDescriptor[] = [
     approvalRequired: false,
     handlerName: 'PdfAnalyzer.analyzeBuffer',
     command: 'npm run reportgen -- analyze <input.pdf>',
+  },
+  {
+    name: 'section_pdf',
+    description: 'Analyze PDF layout into green-anchored sections, side-by-side tracks, continuations, shared chrome, and PNG overlays.',
+    readOnly: true,
+    category: 'PROPOSAL',
+    riskLevel: 'low',
+    approvalRequired: false,
+    handlerName: 'PdfSectioningEngine.execute',
+    command: 'npm run reportgen -- section <input.pdf>',
   },
   {
     name: 'inspect_rdlc',
@@ -332,6 +343,7 @@ export interface ReportGenServices {
   config: ReportGenConfig;
   pdfAnalyzer: PdfAnalyzer;
   gridReconstructor: GridReconstructor;
+  pdfSectioningEngine: PdfSectioningEngine;
   skillManager: SkillManager;
   projectInspector: ProjectInspector;
   projectIntegrator: ProjectIntegrator;
@@ -352,6 +364,7 @@ export function createReportGenServices(config: ReportGenConfig, echoLogs = true
     config,
     pdfAnalyzer: new PdfAnalyzer(logger),
     gridReconstructor: new GridReconstructor(logger),
+    pdfSectioningEngine: new PdfSectioningEngine(logger),
     skillManager: new SkillManager(logger),
     projectInspector: new ProjectInspector(logger),
     projectIntegrator: new ProjectIntegrator(logger),

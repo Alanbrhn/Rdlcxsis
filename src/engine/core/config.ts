@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import * as yaml from 'js-yaml';
-import { ReportGenError, ReportGenErrorCode } from './types.ts';
+import { ReportGenError, ReportGenErrorCode, SectioningProviderConfig } from './types.ts';
 
 export interface ReportGenConfig {
   project: {
@@ -24,6 +24,7 @@ export interface ReportGenConfig {
       medium: number;
     };
   };
+  sectioning: SectioningProviderConfig;
   security: {
     allowedInputDirs: string[];
     allowedOutputDirs: string[];
@@ -52,6 +53,14 @@ const DEFAULT_CONFIG: ReportGenConfig = {
       medium: 0.7,
     },
   },
+  sectioning: {
+    mode: 'mock_deterministic',
+    providerId: 'deterministic-mock-sectioner',
+    modelId: 'sectioner-deterministic-v1',
+    maxCallsPerDocument: 12,
+    batchPageWindow: 2,
+    ambiguityConfidenceThreshold: 0.7,
+  },
   security: {
     allowedInputDirs: ['samples', 'uploads', 'tmp', 'output'],
     allowedOutputDirs: ['output', 'samples', 'tmp'],
@@ -76,6 +85,7 @@ export function loadConfig(workspaceRoot = process.cwd()): ReportGenConfig {
         ...parsed.validation?.confidenceTiers,
       },
     },
+    sectioning: { ...DEFAULT_CONFIG.sectioning, ...parsed.sectioning },
     security: { ...DEFAULT_CONFIG.security, ...parsed.security },
   };
 }

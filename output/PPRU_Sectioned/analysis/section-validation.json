@@ -1,0 +1,14 @@
+{
+  "valid": true,
+  "totalSections": 16,
+  "totalAssignedRegions": 12382,
+  "totalBodyRegions": 12382,
+  "sharedChromeRegions": 346,
+  "missingContentRegionIds": [],
+  "duplicateRegionIds": [],
+  "overlapPairs": [],
+  "outOfBoundsRegionIds": [],
+  "chromeLeakRegionIds": [],
+  "lowConfidenceSectionIds": [],
+  "issues": []
+}

@@ -3,6 +3,7 @@ import { execFile, spawn } from 'child_process';
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
+import JSZip from 'jszip';
 import multer from 'multer';
 import os from 'os';
 import path from 'path';
@@ -183,6 +184,8 @@ async function startServer() {
         const services = createReportGenServices(config, false);
         const agent = new ReportGenAgent(services);
 
+        const enableSectioning =
+          req.body?.enableSectioning === 'true' || req.body?.enableSectioning === true;
         const result = await agent.execute({
           documentName,
           originalFilename: files.pdf?.[0]?.originalname ?? (useFixture ? 'VerificationFixtureReport.pdf' : `${documentName}.pdf`),
@@ -198,12 +201,57 @@ async function startServer() {
           calibrationConstraints,
           autoCalibrate,
           pinnedDocs,
+          sectioning: enableSectioning ? { enabled: true } : undefined,
         });
 
         return res.json(result);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         const code = err instanceof ReportGenError ? err.code : 'PIPELINE_ERROR';
+        return res.status(500).json({ code, error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/pipeline/section',
+    upload.fields([{ name: 'pdf', maxCount: 1 }]),
+    async (req, res) => {
+      try {
+        const files = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
+        if (!files.pdf?.[0]) {
+          return res.status(400).json({ error: 'Please upload a PDF file.' });
+        }
+        const pdfBytes = new Uint8Array(files.pdf[0].buffer);
+        const documentName = path.basename(
+          files.pdf[0].originalname,
+          path.extname(files.pdf[0].originalname)
+        );
+        const schemaVersion: '2008' | '2016' =
+          req.body?.schemaVersion === '2016' ? '2016' : '2008';
+        const config = loadConfig();
+        const services = createReportGenServices(config, false);
+        const rawLayout = await services.pdfAnalyzer.analyzeBuffer(pdfBytes, documentName, config.pdf.dpi);
+        const reconstructed = services.gridReconstructor.reconstruct(
+          rawLayout,
+          config.pdf.coordinateTolerance
+        );
+        const secOut = await services.pdfSectioningEngine.execute({
+          pdfBytes,
+          layoutModel: reconstructed,
+          documentName,
+          schemaVersion,
+          config,
+          logger: services.logger,
+          tablixBuilder: services.tablixBuilder,
+          rdlcGenerator: services.rdlcGenerator,
+          vbGenerator: services.vbGenerator,
+          visualDiff: services.visualDiff,
+        });
+        return res.json(secOut.result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const code = err instanceof ReportGenError ? err.code : 'SECTIONING_ERROR';
         return res.status(500).json({ code, error: message });
       }
     }
@@ -236,7 +284,16 @@ async function startServer() {
     if (jobStatus === 'completed' || activeStage === 'completed') {
       return ORDERED_PIPELINE_STAGES.map((s) => ({ id: s.id, label: s.label, status: 'done' }));
     }
-    const activeIdx = ORDERED_PIPELINE_STAGES.findIndex((s) => s.id === activeStage);
+    const mappedStage: PipelineStageId =
+      activeStage === 'llm_sectioning' ||
+      activeStage === 'continuation_resolve' ||
+      activeStage === 'section_bounds' ||
+      activeStage === 'section_validation'
+        ? 'reconstruct_grid'
+        : activeStage === 'overlay_render'
+          ? 'parity_calibration'
+          : activeStage;
+    const activeIdx = ORDERED_PIPELINE_STAGES.findIndex((s) => s.id === mappedStage);
     return ORDERED_PIPELINE_STAGES.map((s, idx) => {
       if (activeIdx < 0) {
         return { id: s.id, label: s.label, status: 'pending' };
@@ -452,6 +509,9 @@ async function startServer() {
         const services = createReportGenServices(config, false);
         const agent = new ReportGenAgent(services);
 
+        const enableSectioning =
+          req.body?.enableSectioning === 'true' || req.body?.enableSectioning === true;
+
         void (async () => {
           try {
             const result = await agent.execute({
@@ -472,6 +532,7 @@ async function startServer() {
               autoCalibrate,
               pinnedDocs,
               preAnalyzedLayout,
+              sectioning: enableSectioning ? { enabled: true } : undefined,
               onProgress: (evt: PipelineProgressEvent) => {
                 const ts = Date.now();
                 jobRecord.status.percent = Math.max(
@@ -784,6 +845,49 @@ async function startServer() {
     }
   });
 
+  app.post('/api/pipeline/sections-zip', async (req, res) => {
+    try {
+      const { documentName, sharedChrome, generatedSections, validation } = (req.body ?? {}) as {
+        documentName?: string;
+        sharedChrome?: { rdlcFileName?: string; rdlcRelativePath?: string; rdlcXml?: string };
+        generatedSections?: Array<{ fileName?: string; relativePath?: string; rdlcXml?: string }>;
+        validation?: unknown;
+      };
+      if (!Array.isArray(generatedSections) || generatedSections.length === 0) {
+        return res.status(400).json({ error: 'generatedSections array is required to build sections ZIP.' });
+      }
+      const zip = new JSZip();
+      if (sharedChrome?.rdlcXml) {
+        const sharedPath =
+          sharedChrome.rdlcRelativePath && /^(shared|sections)\//.test(sharedChrome.rdlcRelativePath)
+            ? sharedChrome.rdlcRelativePath
+            : `shared/${path.basename(sharedChrome.rdlcFileName || 'SharedHeaderFooter.rdlc')}`;
+        zip.file(sharedPath, sharedChrome.rdlcXml);
+      }
+      for (const sec of generatedSections) {
+        if (!sec?.rdlcXml) continue;
+        const safeName = path.basename(sec.fileName || 'Section.rdlc').replace(/[^A-Za-z0-9._-]+/g, '_');
+        const secPath =
+          sec.relativePath && /^(shared|sections)\/[^/\\]+\.rdlc$/i.test(sec.relativePath)
+            ? sec.relativePath
+            : `sections/${safeName}`;
+        zip.file(secPath, sec.rdlcXml);
+      }
+      if (validation) {
+        zip.file('analysis/section-validation.json', JSON.stringify(validation, null, 2));
+      }
+      const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      const safeDoc = String(documentName || 'Report')
+        .replace(/[^A-Za-z0-9._-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'Report';
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeDoc}-sectioned-rdlc.zip"`);
+      return res.send(buf);
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.get('/api/outputs', (_req, res) => {
     try {
       const outputRoot = path.resolve(process.cwd(), 'output');
@@ -796,15 +900,35 @@ async function startServer() {
         .map((e) => {
           const dirPath = path.join(outputRoot, e.name);
           const files = fs.readdirSync(dirPath);
-          const rdlcFile = files.find((f) => f.endsWith('.rdlc'));
+          const rootRdlcFile = files.find((f) => f.endsWith('.rdlc'));
           const hasPreviewHtml = files.includes('preview.html');
-          if (!rdlcFile) return null;
-          const rdlcPath = path.join(dirPath, rdlcFile);
+
+          const sectionsDir = path.join(dirPath, 'sections');
+          const sharedDir = path.join(dirPath, 'shared');
+          const sectionFiles = fs.existsSync(sectionsDir)
+            ? fs.readdirSync(sectionsDir).filter((f) => f.endsWith('.rdlc')).sort()
+            : [];
+          const sharedFiles = fs.existsSync(sharedDir)
+            ? fs.readdirSync(sharedDir).filter((f) => f.endsWith('.rdlc')).sort()
+            : [];
+
+          if (!rootRdlcFile && sectionFiles.length === 0 && sharedFiles.length === 0) return null;
+
+          const primaryRel = rootRdlcFile
+            ? rootRdlcFile
+            : sectionFiles[0]
+              ? path.join('sections', sectionFiles[0])
+              : path.join('shared', sharedFiles[0]);
+          const primaryPath = path.join(dirPath, primaryRel);
           return {
             folder: e.name,
-            rdlcFile,
-            rdlcBytes: fs.statSync(rdlcPath).size,
+            rdlcFile: rootRdlcFile ?? sectionFiles[0] ?? sharedFiles[0],
+            rdlcBytes: fs.statSync(primaryPath).size,
             hasPreviewHtml,
+            hasRootRdlc: Boolean(rootRdlcFile),
+            hasSectionedRdlc: sectionFiles.length > 0 || sharedFiles.length > 0,
+            sectionCount: sectionFiles.length,
+            sharedCount: sharedFiles.length,
           };
         })
         .filter(Boolean);
@@ -814,7 +938,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/outputs/:folder/preview', (req, res) => {
+  app.get('/api/outputs/:folder/sections', (req, res) => {
     try {
       const folder = String(req.params.folder || '').trim();
       if (!folder || !/^[A-Za-z0-9._-]+$/.test(folder)) {
@@ -825,12 +949,126 @@ async function startServer() {
       if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
         return res.status(404).json({ error: 'Output folder not found.' });
       }
+      const list: Array<{ name: string; relativePath: string; bytes: number; kind: 'shared' | 'section' }> = [];
+      for (const sub of ['shared', 'sections'] as const) {
+        const subDir = path.join(targetDir, sub);
+        if (!fs.existsSync(subDir) || !fs.statSync(subDir).isDirectory()) continue;
+        const files = fs.readdirSync(subDir).filter((f) => f.endsWith('.rdlc')).sort();
+        for (const f of files) {
+          const full = path.join(subDir, f);
+          list.push({
+            name: f,
+            relativePath: `${sub}/${f}`,
+            bytes: fs.statSync(full).size,
+            kind: sub === 'shared' ? 'shared' : 'section',
+          });
+        }
+      }
+      return res.json({ folder, files: list });
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/outputs/:folder/section-file', (req, res) => {
+    try {
+      const folder = String(req.params.folder || '').trim();
+      const relFile = String(req.query.file || '').trim();
+      if (!folder || !/^[A-Za-z0-9._-]+$/.test(folder)) {
+        return res.status(400).json({ error: 'Invalid output folder name.' });
+      }
+      if (!/^(shared|sections)\/[A-Za-z0-9._-]+\.rdlc$/.test(relFile)) {
+        return res.status(400).json({ error: 'Invalid section .rdlc file path.' });
+      }
+      const outputRoot = path.resolve(process.cwd(), 'output');
+      const targetDir = resolveSafeSubpath(outputRoot, folder);
+      const filePath = resolveSafeSubpath(targetDir, relFile);
+      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+        return res.status(404).json({ error: 'Section RDLC file not found.' });
+      }
+      const fileName = path.basename(filePath);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      return res.send(fs.readFileSync(filePath, 'utf-8'));
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/outputs/:folder/sections.zip', async (req, res) => {
+    try {
+      const folder = String(req.params.folder || '').trim();
+      if (!folder || !/^[A-Za-z0-9._-]+$/.test(folder)) {
+        return res.status(400).json({ error: 'Invalid output folder name.' });
+      }
+      const outputRoot = path.resolve(process.cwd(), 'output');
+      const targetDir = resolveSafeSubpath(outputRoot, folder);
+      if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+        return res.status(404).json({ error: 'Output folder not found.' });
+      }
+      const zip = new JSZip();
+      let count = 0;
+      for (const sub of ['shared', 'sections'] as const) {
+        const subDir = path.join(targetDir, sub);
+        if (!fs.existsSync(subDir) || !fs.statSync(subDir).isDirectory()) continue;
+        for (const f of fs.readdirSync(subDir).filter((x) => x.endsWith('.rdlc')).sort()) {
+          zip.file(`${sub}/${f}`, fs.readFileSync(path.join(subDir, f)));
+          count++;
+        }
+      }
+      if (count === 0) {
+        return res.status(404).json({ error: 'No sectioned .rdlc files found in output folder.' });
+      }
+      const analysisDir = path.join(targetDir, 'analysis');
+      if (fs.existsSync(analysisDir) && fs.statSync(analysisDir).isDirectory()) {
+        for (const f of fs.readdirSync(analysisDir).filter((x) => x.endsWith('.json')).sort()) {
+          zip.file(`analysis/${f}`, fs.readFileSync(path.join(analysisDir, f)));
+        }
+      }
+      const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${folder}-sectioned-rdlc.zip"`);
+      return res.send(buf);
+    } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/outputs/:folder/preview', (req, res) => {
+    try {
+      const folder = String(req.params.folder || '').trim();
+      const requestedFile = typeof req.query.file === 'string' ? req.query.file.trim() : '';
+      if (!folder || !/^[A-Za-z0-9._-]+$/.test(folder)) {
+        return res.status(400).json({ error: 'Invalid output folder name.' });
+      }
+      const outputRoot = path.resolve(process.cwd(), 'output');
+      const targetDir = resolveSafeSubpath(outputRoot, folder);
+      if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+        return res.status(404).json({ error: 'Output folder not found.' });
+      }
       const files = fs.readdirSync(targetDir);
-      const rdlcFile = files.find((f) => f.endsWith('.rdlc'));
-      if (!rdlcFile) {
+      let rdlcRel = requestedFile;
+      if (!rdlcRel) {
+        const rootRdlc = files.find((f) => f.endsWith('.rdlc'));
+        if (rootRdlc) {
+          rdlcRel = rootRdlc;
+        } else {
+          const secDir = path.join(targetDir, 'sections');
+          const firstSec = fs.existsSync(secDir)
+            ? fs.readdirSync(secDir).filter((f) => f.endsWith('.rdlc')).sort()[0]
+            : undefined;
+          if (firstSec) rdlcRel = `sections/${firstSec}`;
+        }
+      }
+      if (!rdlcRel) {
         return res.status(404).json({ error: 'No .rdlc file found in output folder.' });
       }
-      const rdlcXml = fs.readFileSync(path.join(targetDir, rdlcFile), 'utf-8');
+      const rdlcPath = resolveSafeSubpath(targetDir, rdlcRel);
+      if (!fs.existsSync(rdlcPath) || !rdlcPath.endsWith('.rdlc')) {
+        return res.status(404).json({ error: 'Requested .rdlc file not found.' });
+      }
+      const rdlcFile = path.basename(rdlcPath);
+      const rdlcXml = fs.readFileSync(rdlcPath, 'utf-8');
       const dummyPath = ['dummy-data.json', 'dummy.json']
         .map((f) => path.join(targetDir, f))
         .find((p) => fs.existsSync(p));
@@ -857,6 +1095,7 @@ async function startServer() {
   app.get('/api/outputs/:folder/pdf', async (req, res) => {
     try {
       const folder = String(req.params.folder || '').trim();
+      const requestedFile = typeof req.query.file === 'string' ? req.query.file.trim() : '';
       if (!folder || !/^[A-Za-z0-9._-]+$/.test(folder)) {
         return res.status(400).json({ error: 'Invalid output folder name.' });
       }
@@ -866,11 +1105,28 @@ async function startServer() {
         return res.status(404).json({ error: 'Output folder not found.' });
       }
       const files = fs.readdirSync(targetDir);
-      const rdlcFile = files.find((f) => f.endsWith('.rdlc'));
-      if (!rdlcFile) {
+      let rdlcRel = requestedFile;
+      if (!rdlcRel) {
+        const rootRdlc = files.find((f) => f.endsWith('.rdlc'));
+        if (rootRdlc) {
+          rdlcRel = rootRdlc;
+        } else {
+          const secDir = path.join(targetDir, 'sections');
+          const firstSec = fs.existsSync(secDir)
+            ? fs.readdirSync(secDir).filter((f) => f.endsWith('.rdlc')).sort()[0]
+            : undefined;
+          if (firstSec) rdlcRel = `sections/${firstSec}`;
+        }
+      }
+      if (!rdlcRel) {
         return res.status(404).json({ error: 'No .rdlc file found in output folder.' });
       }
-      const rdlcXml = fs.readFileSync(path.join(targetDir, rdlcFile), 'utf-8');
+      const rdlcPath = resolveSafeSubpath(targetDir, rdlcRel);
+      if (!fs.existsSync(rdlcPath) || !rdlcPath.endsWith('.rdlc')) {
+        return res.status(404).json({ error: 'Requested .rdlc file not found.' });
+      }
+      const rdlcFile = path.basename(rdlcPath);
+      const rdlcXml = fs.readFileSync(rdlcPath, 'utf-8');
       const dummyPath = ['dummy-data.json', 'dummy.json']
         .map((f) => path.join(targetDir, f))
         .find((p) => fs.existsSync(p));

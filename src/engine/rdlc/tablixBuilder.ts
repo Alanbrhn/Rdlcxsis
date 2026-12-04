@@ -96,8 +96,18 @@ export class TablixBuilder {
 
     const paramCtx = createParameterDetectionContext(existingParams);
 
+    const detailRegions = layout.pages.length > 0 ? layout.pages[0].regions.filter((r) => r.bandKind === 'Detail' || r.bandKind === 'Header') : [];
+    const minTopItemIn = detailRegions.length > 0
+      ? Math.min(...detailRegions.map((r) => r.y))
+      : 0.75 / 2.54;
+    const dynamicTopMargin = Math.min(0.75 / 2.54, Math.max(0.12 / 2.54, minTopItemIn - 0.03));
     const marginCmIn = 0.75 / 2.54;
-    const marginsIn = { top: marginCmIn, right: marginCmIn, bottom: marginCmIn, left: marginCmIn };
+    const marginsIn = {
+      top: minTopItemIn < 0.75 / 2.54 ? dynamicTopMargin : marginCmIn,
+      right: marginCmIn,
+      bottom: marginCmIn,
+      left: marginCmIn,
+    };
 
     const docPageWidthIn = Math.abs(layout.document.pageWidth - 21.0 / 2.54) <= 0.12
       ? 21.0 / 2.54

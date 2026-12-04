@@ -1,7 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import { ReportGenConfig, resolveSafeSubpath } from '../core/config.ts';
-import { ReportGenError, ReportGenErrorCode, StructuredLogger } from '../core/types.ts';
+import {
+  ReportGenError,
+  ReportGenErrorCode,
+  SectioningPipelineResult,
+  StructuredLogger,
+} from '../core/types.ts';
 
 export interface ProjectWriteRequest {
   projectRoot: string;
@@ -68,6 +73,65 @@ export class ProjectIntegrator {
       targetDirectory: targetDir,
       writtenFiles,
       skippedFiles,
+    };
+  }
+
+  public writeSectionedArtifacts(params: {
+    projectRoot: string;
+    relativeOutputDir: string;
+    result: SectioningPipelineResult;
+    force?: boolean;
+  }): ProjectWriteResult {
+    const resolvedProjectRoot = path.resolve(params.projectRoot);
+    const targetDir = resolveSafeSubpath(resolvedProjectRoot, params.relativeOutputDir);
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    const writtenFiles: string[] = [];
+    const writeFileSafe = (relPath: string, data: string | Buffer) => {
+      const full = resolveSafeSubpath(targetDir, relPath);
+      if (fs.existsSync(full) && !params.force) {
+        throw new ReportGenError(
+          ReportGenErrorCode.PROJECT_INTEGRATION_FAILED,
+          `Refusing to overwrite existing file "${full}" without --force`
+        );
+      }
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, data);
+      writtenFiles.push(full);
+    };
+
+    writeFileSafe(params.result.sharedChrome.rdlcRelativePath, params.result.sharedChrome.rdlcXml);
+
+    for (const secArt of params.result.generatedSections) {
+      writeFileSafe(secArt.relativePath, secArt.rdlcXml);
+    }
+
+    writeFileSafe(
+      'analysis/section-analysis.json',
+      JSON.stringify(
+        {
+          documentName: params.result.documentName,
+          providerMetadata: params.result.providerMetadata,
+          sections: params.result.sections,
+        },
+        null,
+        2
+      )
+    );
+    writeFileSafe(
+      'analysis/section-validation.json',
+      JSON.stringify(params.result.validation, null, 2)
+    );
+
+    for (const ov of params.result.overlays) {
+      writeFileSafe(ov.relativePath, Buffer.from(ov.pngBase64, 'base64'));
+    }
+
+    this.logger.info('ProjectIntegration', `Wrote ${writtenFiles.length} sectioned artifact(s) to ${targetDir}`);
+    return {
+      targetDirectory: targetDir,
+      writtenFiles,
+      skippedFiles: [],
     };
   }
 }

@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Report xmlns="http://schemas.microsoft.com/sqlserver/reporting/2008/01/reportdefinition" xmlns:rd="http://schemas.microsoft.com/SQLServer/reporting/reportdesigner">
+  <DataSources>
+    <DataSource Name="DummyDataSource">
+      <ConnectionProperties>
+        <DataProvider>System.Data.DataSet</DataProvider>
+        <ConnectString>/* Local Connection */</ConnectString>
+      </ConnectionProperties>
+      <rd:DataSourceID>962843f6-067c-4d72-857f-f09d85c9a149</rd:DataSourceID>
+    </DataSource>
+  </DataSources>
+  <DataSets>
+    <DataSet Name="dsReport">
+      <Query>
+        <DataSourceName>DummyDataSource</DataSourceName>
+        <CommandText>/* Local Query */</CommandText>
+      </Query>
+      <Fields>
+        <Field Name="Placeholder">
+          <DataField>Placeholder</DataField>
+          <rd:TypeName>System.String</rd:TypeName>
+        </Field>
+      </Fields>
+    </DataSet>
+  </DataSets>
+  <Body>
+    <ReportItems>
+          <Tablix Name="Tablix_01_PERSYARATAN_DAN_TATA_CARA">
+            <TablixBody>
+              <TablixColumns>
+              <TablixColumn>
+                <Width>19.5001cm</Width>
+              </TablixColumn>
+              </TablixColumns>
+              <TablixRows>
+              <TablixRow>
+                <Height>0.6612cm</Height>
+                <TablixCells>
+                  <TablixCell>
+                    <CellContents>
+                      <Textbox Name="Banner_1">
+                        <CanGrow>true</CanGrow>
+                        <CanShrink>false</CanShrink>
+                        <KeepTogether>true</KeepTogether>
+                        <Paragraphs>
+                <Paragraph>
+                  <TextRuns>
+                    <TextRun>
+                      <Value>PERSYARATAN DAN TATA CARA</Value>
+                      <Style>
+                        <FontFamily>Arial</FontFamily>
+                        <FontSize>9.1pt</FontSize>
+                        <FontWeight>Bold</FontWeight>
+                        <FontStyle>Normal</FontStyle>
+                        <Color>#FFFFFF</Color>
+                      </Style>
+                    </TextRun>
+                  </TextRuns>
+                  <Style>
+                    <TextAlign>Center</TextAlign>
+                    <LineHeight>12.74pt</LineHeight>
+                  </Style>
+                </Paragraph>
+                        </Paragraphs>
+                        <Style>
+                          <Border>
+                            <Style>None</Style>
+                          </Border>
+                          <BackgroundColor>#046138</BackgroundColor>
+                          <VerticalAlign>Middle</VerticalAlign>
+                          <PaddingLeft>5pt</PaddingLeft>
+                          <PaddingRight>5pt</PaddingRight>
+                          <PaddingTop>3pt</PaddingTop>
+                          <PaddingBottom>3pt</PaddingBottom>
+                        </Style>
+                      </Textbox>
+                    </CellContents>
+                  </TablixCell>
+                </TablixCells>
+              </TablixRow>
+              </TablixRows>
+            </TablixBody>
+            <TablixColumnHierarchy>
+              <TablixMembers>
+              <TablixMember />
+              </TablixMembers>
+            </TablixColumnHierarchy>
+            <TablixRowHierarchy>
+              <TablixMembers>
+              <TablixMember>
+                <KeepWithGroup>After</KeepWithGroup>
+              </TablixMember>
+              </TablixMembers>
+            </TablixRowHierarchy>
+            <DataSetName>dsReport</DataSetName>
+            <Top>0.0000cm</Top>
+            <Left>0.0000cm</Left>
+            <Height>0.6612cm</Height>
+            <Width>19.5001cm</Width>
+            <ZIndex>1</ZIndex>
+            <Style>
+              <Border>
+                <Style>None</Style>
+              </Border>
+            </Style>
+          </Tablix>
+    </ReportItems>
+    <Height>2.5400cm</Height>
+  </Body>
+  <Width>19.5000cm</Width>
+  <Page>
+    <PageHeight>29.7000cm</PageHeight>
+    <PageWidth>21.0000cm</PageWidth>
+    <LeftMargin>0.7500cm</LeftMargin>
+    <RightMargin>0.7500cm</RightMargin>
+    <TopMargin>0.7500cm</TopMargin>
+    <BottomMargin>0.7500cm</BottomMargin>
+  </Page>
+</Report>

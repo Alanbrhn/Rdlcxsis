@@ -178,6 +178,8 @@ export interface LayoutRegion {
   sourceObjectRefs: string[];
   linkedField?: string;
   expression?: string;
+  sectionId?: string;
+  sectionRole?: 'sectionHeader' | 'groupHeading' | 'bodyContent' | 'sharedHeader' | 'sharedFooter' | 'note';
 }
 
 export interface GridCellAssignment {
@@ -511,10 +513,13 @@ export interface LayoutSectionSummary {
   containerKey?: string;
   solverStrategy?: SolverStrategy;
   geometricSignature?: ContainerGeometricSignature;
+  sectionId?: string;
+  parentSectionId?: string;
+  continuationOf?: string;
 }
 
 export interface RdlcDocumentHierarchy {
-  mode: 'v3-full-tablix-single-rdlc' | 'v2-hierarchical-single-rdlc';
+  mode: 'v3-full-tablix-single-rdlc' | 'v2-hierarchical-single-rdlc' | 'sectioned-multi-rdlc';
   pageHeader?: {
     heightIn: number;
     printOnFirstPage: boolean;
@@ -1026,6 +1031,196 @@ export interface CalibrationRunSummary {
   rounds: CalibrationRoundTrace[];
 }
 
+export type SectionType =
+  | 'full_width'
+  | 'left_column'
+  | 'right_column'
+  | 'parent_group'
+  | 'child_section'
+  | 'continuation'
+  | 'table_with_notes'
+  | 'shared_chrome'
+  | 'ambiguous';
+
+export type SectionTrack = 'full' | 'left' | 'right' | 'center' | 'chrome';
+
+export type SectionProviderMode = 'mock_deterministic' | 'host_bridge';
+
+export interface SectioningProviderConfig {
+  mode: SectionProviderMode;
+  providerId: string;
+  modelId: string;
+  maxCallsPerDocument: number;
+  batchPageWindow: number;
+  ambiguityConfidenceThreshold: number;
+}
+
+export interface SectionBoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  xPt: number;
+  yPt: number;
+  widthPt: number;
+  heightPt: number;
+}
+
+export interface SectionPageFragment {
+  pageNumber: number;
+  boundingBox: SectionBoundingBox;
+  regionIds: string[];
+  headerRegionIds: string[];
+  isContinuation: boolean;
+  continuationOfSectionId?: string;
+  track: SectionTrack;
+}
+
+export interface SectionAssignmentRecord {
+  sectionId: string;
+  sectionTitle: string;
+  sectionType: SectionType;
+  parentSectionId?: string;
+  continuationOf?: string;
+  track: SectionTrack;
+  headerRegionIds: string[];
+  sourceRegionIds: string[];
+  pageNumbers: number[];
+  confidence: number;
+  requiresReview: boolean;
+  classificationEvidence: string[];
+  pageFragments: SectionPageFragment[];
+  aggregateBoundingBox?: SectionBoundingBox;
+  isGreenAnchored: boolean;
+  headerColorHex?: string;
+  tableColumnCount?: number;
+  hasTrailingNotes?: boolean;
+}
+
+export interface LlmSectioningProposalItem {
+  sectionId: string;
+  sectionTitle: string;
+  sectionType: SectionType;
+  parentSectionId?: string;
+  continuationOf?: string;
+  track: SectionTrack;
+  headerRegionIds: string[];
+  memberRegionIds: string[];
+  pageNumber: number;
+  confidence: number;
+  classificationEvidence: string[];
+  isGreenAnchored?: boolean;
+  headerColorHex?: string;
+  hasTrailingNotes?: boolean;
+}
+
+export interface LlmSectioningBatchResponse {
+  schemaVersion: '1.0';
+  batchPageNumbers: number[];
+  sharedHeaderRegionIds: string[];
+  sharedFooterRegionIds: string[];
+  sections: LlmSectioningProposalItem[];
+  ambiguousRegionIds: string[];
+  notes?: string[];
+}
+
+export type SectionValidationIssueKind =
+  | 'SECTION_OVERLAP'
+  | 'DUPLICATE_REGION_ASSIGNMENT'
+  | 'UNASSIGNED_BODY_REGION'
+  | 'OUT_OF_BOUNDS_REGION'
+  | 'PAGE_BOUNDARY_EXCEEDED'
+  | 'SHARED_CHROME_LEAK'
+  | 'BROKEN_CONTINUATION_CHAIN'
+  | 'LOW_CONFIDENCE_ASSIGNMENT';
+
+export interface SectionValidationIssue {
+  issueId: string;
+  kind: SectionValidationIssueKind;
+  severity: 'ERROR' | 'WARN';
+  pageNumber: number;
+  sectionId?: string;
+  otherSectionId?: string;
+  regionIds: string[];
+  message: string;
+}
+
+export interface SectionValidationReport {
+  valid: boolean;
+  totalSections: number;
+  totalAssignedRegions: number;
+  totalBodyRegions: number;
+  sharedChromeRegions: number;
+  missingContentRegionIds: string[];
+  duplicateRegionIds: string[];
+  overlapPairs: Array<{ pageNumber: number; sectionA: string; sectionB: string; intersectionAreaIn2: number }>;
+  outOfBoundsRegionIds: string[];
+  chromeLeakRegionIds: string[];
+  lowConfidenceSectionIds: string[];
+  issues: SectionValidationIssue[];
+}
+
+export interface GeneratedSectionRdlcArtifact {
+  sectionId: string;
+  sectionTitle: string;
+  sectionType: SectionType;
+  parentSectionId?: string;
+  pageNumbers: number[];
+  fileName: string;
+  relativePath: string;
+  rdlcXml: string;
+  rdlcSha256: string;
+  rdlcValidation: RdlcValidationResult;
+  reportDefinition: ReportDefinition;
+}
+
+export interface SectionOverlayPageArtifact {
+  pageNumber: number;
+  relativePath: string;
+  widthPx: number;
+  heightPx: number;
+  pngBase64: string;
+  drawnSections: Array<{
+    sectionId: string;
+    label: string;
+    colorHex: string;
+    role: 'section_a' | 'section_b' | 'section_c' | 'parent_group' | 'shared_chrome';
+    boundsPx: BoundsRect;
+  }>;
+}
+
+export interface SectioningPipelineResult {
+  enabled: boolean;
+  documentName: string;
+  schemaVersion: '2008' | '2016';
+  providerMetadata: {
+    mode: SectionProviderMode;
+    providerId: string;
+    modelId: string;
+    isMockProvider: boolean;
+    liveLlmExecuted: boolean;
+    note: string;
+    llmCallsExecuted: number;
+    maxCallsPerDocument: number;
+    promptInjectionIndicatorsDetected: string[];
+  };
+  sharedChrome: {
+    headerRegionIds: string[];
+    footerRegionIds: string[];
+    rdlcFileName: string;
+    rdlcRelativePath: string;
+    rdlcXml: string;
+    rdlcSha256: string;
+    rdlcValidation: RdlcValidationResult;
+  };
+  sections: SectionAssignmentRecord[];
+  generatedSections: GeneratedSectionRdlcArtifact[];
+  validation: SectionValidationReport;
+  overlays: SectionOverlayPageArtifact[];
+  outputDir?: string;
+  writtenFiles: string[];
+}
+
 export interface PipelineRunResult {
   runId: string;
   documentName: string;
@@ -1046,14 +1241,20 @@ export interface PipelineRunResult {
   finalized: boolean;
   agentIterations: number;
   calibrationSummary?: CalibrationRunSummary;
+  sectioningResult?: SectioningPipelineResult;
 }
 
 export type PipelineStageId =
   | 'queued'
   | 'analyze_pdf'
   | 'reconstruct_grid'
+  | 'llm_sectioning'
+  | 'section_bounds'
+  | 'continuation_resolve'
+  | 'section_validation'
   | 'parity_calibration'
   | 'compile_artifacts'
+  | 'overlay_render'
   | 'logic_tests'
   | 'render_pdf'
   | 'visual_diff'

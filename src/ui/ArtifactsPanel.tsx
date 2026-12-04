@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, Eye, FileDown, FolderOutput, ShieldCheck } from 'lucide-react';
+import { Archive, Code2, Download, Eye, FileDown, FolderOutput, ShieldCheck } from 'lucide-react';
 import { FrontendPipelineResult } from './types.ts';
 
 interface ArtifactsPanelProps {
@@ -7,7 +7,7 @@ interface ArtifactsPanelProps {
   initialTab?: ArtifactTab;
 }
 
-export type ArtifactTab = 'rdlc' | 'preview' | 'vb' | 'dummy' | 'definition';
+export type ArtifactTab = 'rdlc' | 'sections' | 'preview' | 'vb' | 'dummy' | 'definition';
 
 interface RdlcPreviewState {
   html: string;
@@ -45,6 +45,7 @@ export function ArtifactsPanel({ result, initialTab }: ArtifactsPanelProps) {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
 
   const [outputSubdir, setOutputSubdir] = useState(`Generated/${result.reportDefinition.reportName}`);
   const [forceOverwrite, setForceOverwrite] = useState(false);
@@ -128,6 +129,54 @@ export function ArtifactsPanel({ result, initialTab }: ArtifactsPanelProps) {
     a.download = activeFilename;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadSectionFile = (fileName: string, xml: string) => {
+    const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadSectionsZip = async () => {
+    const sec = result.sectioningResult;
+    if (!sec || sec.generatedSections.length === 0) return;
+    setDownloadingZip(true);
+    setPreviewError(null);
+    try {
+      const resp = await fetch('/api/pipeline/sections-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          documentName: result.documentName || result.reportDefinition.reportName,
+          sharedChrome: sec.sharedChrome,
+          generatedSections: sec.generatedSections,
+          validation: sec.validation,
+        }),
+      });
+      if (!resp.ok) {
+        const errData = await readJsonSafe(resp);
+        throw new Error(String(errData.error ?? 'Failed to build sectioned RDLC ZIP'));
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeDoc = (result.documentName || result.reportDefinition.reportName || 'Report').replace(
+        /[^A-Za-z0-9._-]+/g,
+        '_'
+      );
+      a.download = `${safeDoc}-sectioned-rdlc.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloadingZip(false);
+    }
   };
 
   const handleDownloadPdf = async () => {
@@ -224,11 +273,19 @@ export function ArtifactsPanel({ result, initialTab }: ArtifactsPanelProps) {
           {(
             [
               ['rdlc', `${result.reportDefinition.reportName}.rdlc`],
+              ...(result.sectioningResult && result.sectioningResult.generatedSections.length > 0
+                ? ([
+                    [
+                      'sections',
+                      `Section RDLCs (${1 + result.sectioningResult.generatedSections.length})`,
+                    ],
+                  ] as const)
+                : []),
               ['preview', 'Visual Preview'],
               ['vb', `${result.reportDefinition.reportName}.vb`],
               ['dummy', 'dummy.json'],
               ['definition', 'report-definition.json'],
-            ] as const
+            ] as ReadonlyArray<readonly [ArtifactTab, string]>
           ).map(([id, label]) => (
             <button
               key={id}
@@ -263,22 +320,39 @@ export function ArtifactsPanel({ result, initialTab }: ArtifactsPanelProps) {
               {previewLoading ? 'Rendering...' : 'Refresh Preview'}
             </button>
           )}
-          <button
-            onClick={handleDownloadPdf}
-            disabled={downloadingPdf || !rdlcText}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            {downloadingPdf ? 'Rendering PDF...' : 'Download PDF'}
-          </button>
-          <button
-            onClick={handleDownload}
-            disabled={activeTab === 'preview' && !previewData?.html}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Download {activeFilename}
-          </button>
+          {result.sectioningResult && result.sectioningResult.generatedSections.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleDownloadSectionsZip()}
+              disabled={downloadingZip}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              {downloadingZip
+                ? 'Zipping...'
+                : `Download Sections ZIP (${1 + result.sectioningResult.generatedSections.length})`}
+            </button>
+          )}
+          {activeTab !== 'sections' && (
+            <>
+              <button
+                onClick={handleDownloadPdf}
+                disabled={downloadingPdf || !rdlcText}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                {downloadingPdf ? 'Rendering PDF...' : 'Download PDF'}
+              </button>
+              <button
+                onClick={handleDownload}
+                disabled={activeTab === 'preview' && !previewData?.html}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download {activeFilename}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -308,7 +382,106 @@ export function ArtifactsPanel({ result, initialTab }: ArtifactsPanelProps) {
       </div>
 
       {/* Editor / Viewer */}
-      {activeTab === 'rdlc' ? (
+      {activeTab === 'sections' && result.sectioningResult ? (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-semibold text-slate-900">
+                Generated Per-Section RDLC Package ({result.sectioningResult.generatedSections.length} sections + SharedHeaderFooter)
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Download semua file sekaligus sebagai ZIP atau download per file .rdlc individual.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleDownloadSectionsZip()}
+              disabled={downloadingZip}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-700 disabled:opacity-50"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              {downloadingZip ? 'Zipping...' : 'Download All (.zip)'}
+            </button>
+          </div>
+          <div className="divide-y divide-slate-100 text-xs">
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-slate-50/50">
+              <div className="min-w-0">
+                <div className="font-mono font-semibold text-slate-900">
+                  {result.sectioningResult.sharedChrome.rdlcFileName}
+                </div>
+                <div className="text-slate-500 mt-0.5">
+                  Shared Page Header &amp; Footer ·{' '}
+                  {result.sectioningResult.sharedChrome.rdlcValidation.valid ? 'VALID' : 'INVALID'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRdlcText(result.sectioningResult!.sharedChrome.rdlcXml);
+                    setValidationState(result.sectioningResult!.sharedChrome.rdlcValidation);
+                    setActiveTab('rdlc');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-300 bg-white text-slate-700 rounded hover:bg-slate-50"
+                >
+                  <Code2 className="w-3.5 h-3.5" />
+                  Inspect XML
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleDownloadSectionFile(
+                      result.sectioningResult!.sharedChrome.rdlcFileName,
+                      result.sectioningResult!.sharedChrome.rdlcXml
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded hover:bg-slate-800"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download .rdlc
+                </button>
+              </div>
+            </div>
+            {result.sectioningResult.generatedSections.map((sec) => (
+              <div key={sec.sectionId} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50">
+                <div className="min-w-0">
+                  <div className="font-mono font-semibold text-slate-900 truncate" title={sec.fileName}>
+                    {sec.fileName}
+                  </div>
+                  <div className="text-slate-500 mt-0.5">
+                    {sec.sectionTitle} · Pages {sec.pageNumbers.join(', ')} · {sec.sectionType} ·{' '}
+                    <span className={sec.rdlcValidation.valid ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
+                      {sec.rdlcValidation.valid ? 'PASS' : 'FAIL'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRdlcText(sec.rdlcXml);
+                      setValidationState(sec.rdlcValidation);
+                      setActiveTab('rdlc');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-300 bg-white text-slate-700 rounded hover:bg-slate-50"
+                  >
+                    <Code2 className="w-3.5 h-3.5" />
+                    Inspect XML
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadSectionFile(sec.fileName, sec.rdlcXml)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded hover:bg-slate-800"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download .rdlc
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : activeTab === 'rdlc' ? (
         <textarea
           value={rdlcText}
           onChange={(e) => setRdlcText(e.target.value)}

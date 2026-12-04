@@ -958,6 +958,9 @@ export class RdlcVisualPreviewRenderer {
   ): string {
     if (!raw.startsWith('=')) return raw;
     const expr = raw.slice(1).trim();
+    if (expr.startsWith('"') && expr.endsWith('"') && expr.length >= 2 && !expr.includes('&')) {
+      return expr.slice(1, -1).replace(/""/g, '"');
+    }
     const activeFields = rowFields ?? ctx.fieldsMap;
 
     const singleParam = expr.match(/^Parameters!([A-Za-z0-9_]+)\.Value$/);

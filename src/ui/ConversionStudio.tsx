@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   FileDown,
+  Layers,
   Pin,
   RefreshCw,
   RotateCcw,
@@ -107,12 +111,15 @@ export function ConversionStudio({
   const [liveRender, setLiveRender] = useState<LiveRenderState | null>(null);
   const [rendering, setRendering] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [downloadingSectionsZip, setDownloadingSectionsZip] = useState(false);
+  const [showSectionFiles, setShowSectionFiles] = useState(false);
   const [studioError, setStudioError] = useState<string | null>(null);
 
   useEffect(() => {
     setPageIdx(0);
     setParamValues(initialParamMap);
     setLiveRender(null);
+    setShowSectionFiles(false);
     setStudioError(null);
   }, [result, initialParamMap]);
 
@@ -196,6 +203,54 @@ export function ConversionStudio({
     a.download = `${result.reportDefinition.reportName}.rdlc`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadXmlFile = (fileName: string, xml: string) => {
+    const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadSectionsZip = async () => {
+    const sec = result.sectioningResult;
+    if (!sec || sec.generatedSections.length === 0) return;
+    setDownloadingSectionsZip(true);
+    setStudioError(null);
+    try {
+      const resp = await fetch('/api/pipeline/sections-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          documentName: result.documentName || result.reportDefinition.reportName,
+          sharedChrome: sec.sharedChrome,
+          generatedSections: sec.generatedSections,
+          validation: sec.validation,
+        }),
+      });
+      if (!resp.ok) {
+        const raw = await resp.text();
+        throw new Error(raw.slice(0, 180) || 'Failed to build sectioned RDLC ZIP');
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeDoc = (result.documentName || result.reportDefinition.reportName || 'Report').replace(
+        /[^A-Za-z0-9._-]+/g,
+        '_'
+      );
+      a.download = `${safeDoc}-sectioned-rdlc.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setStudioError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloadingSectionsZip(false);
+    }
   };
 
   const handleDownloadPdf = async () => {
@@ -292,6 +347,97 @@ export function ConversionStudio({
     );
   };
 
+  const renderSectionColumnLines = (
+    secName: string,
+    secWidthIn: number,
+    secHeightIn: number
+  ) => {
+    const matchingTablix = bodyTablixes.find((t) => t.name === secName);
+    if (!matchingTablix || secWidthIn <= 0) return null;
+
+    // Check if this Tablix is a Dual-Track container holding nested child Tablixes
+    const nestedTracks: Array<{ leftIn: number; widthIn: number; colWidths: number[]; label: string }> = [];
+    let trackLeftOffset = 0;
+    for (const row of matchingTablix.rows) {
+      let colCursor = 0;
+      let rowOffsetX = 0;
+      for (const cell of row.cells) {
+        if (cell.skipBecauseMerged) continue;
+        const spanW = matchingTablix.columnWidthsIn
+          .slice(colCursor, colCursor + (cell.colSpan || 1))
+          .reduce((s, w) => s + w, 0);
+        const nested = cell.content.kind === 'Tablix' ? cell.content.tablix : undefined;
+        if (nested && nested.columnWidthsIn.length > 0) {
+          nestedTracks.push({
+            leftIn: rowOffsetX,
+            widthIn: nested.widthIn || spanW,
+            colWidths: nested.columnWidthsIn,
+            label: nested.name,
+          });
+        }
+        rowOffsetX += spanW;
+        colCursor += cell.colSpan || 1;
+      }
+      if (nestedTracks.length > 0) {
+        trackLeftOffset = rowOffsetX;
+        break;
+      }
+    }
+
+    if (nestedTracks.length > 0 && trackLeftOffset >= 0) {
+      const outerDividers: number[] = [];
+      let outerX = 0;
+      for (const cw of matchingTablix.columnWidthsIn.slice(0, -1)) {
+        outerX += cw;
+        outerDividers.push(outerX);
+      }
+      return (
+        <>
+          {outerDividers.map((ox, idx) => (
+            <div
+              key={`outer-${idx}`}
+              className="absolute top-0 bottom-0 border-l border-dashed border-blue-500/70"
+              style={{ left: `${(ox / secWidthIn) * 100}%` }}
+            />
+          ))}
+          {nestedTracks.map((trk, tIdx) => {
+            let innerX = 0;
+            return trk.colWidths.slice(0, -1).map((cw, cIdx) => {
+              innerX += cw;
+              const absRelX = trk.leftIn + innerX;
+              return (
+                <div
+                  key={`trk-${tIdx}-${cIdx}`}
+                  className="absolute bottom-0 border-l border-emerald-600/65"
+                  style={{
+                    top: `${secHeightIn > 0 ? Math.min(25, (0.25 / secHeightIn) * 100) : 0}%`,
+                    left: `${(absRelX / secWidthIn) * 100}%`,
+                  }}
+                />
+              );
+            });
+          })}
+        </>
+      );
+    }
+
+    const colWidths = matchingTablix.columnWidthsIn ?? [];
+    if (colWidths.length <= 1) return null;
+    let runningColX = 0;
+    return colWidths.slice(0, -1).map((cw, cIdx) => {
+      runningColX += cw;
+      return (
+        <div
+          key={cIdx}
+          className="absolute top-0 bottom-0 border-l border-emerald-600/65"
+          style={{
+            left: `${(runningColX / secWidthIn) * 100}%`,
+          }}
+        />
+      );
+    });
+  };
+
   const renderBoundsOverlay = () => {
     if (!showBounds) return null;
     return (
@@ -324,6 +470,7 @@ export function ConversionStudio({
                     height: `${(sec.heightIn / pageHIn) * 100}%`,
                   }}
                 >
+                  {renderSectionColumnLines(sec.name, sec.widthIn, sec.heightIn)}
                   <span className="absolute top-0 right-0 bg-blue-600 text-white font-mono text-[9px] px-1 leading-3">
                     {sec.name}
                   </span>
@@ -333,9 +480,6 @@ export function ConversionStudio({
           : activeHierarchySections.map((sec) => {
               const secTopIn = headerOffsetIn + (sec.topIn - firstSecTopIn);
               const secLeftIn = leftMarginIn + sec.leftIn;
-              const matchingTablix = bodyTablixes.find((t) => t.name === sec.name);
-              const colWidths = matchingTablix?.columnWidthsIn ?? [];
-              let runningColX = 0;
               return (
                 <div
                   key={sec.name}
@@ -347,19 +491,7 @@ export function ConversionStudio({
                     height: `${(sec.heightIn / pageHIn) * 100}%`,
                   }}
                 >
-                  {colWidths.length > 1 &&
-                    colWidths.slice(0, -1).map((cw, cIdx) => {
-                      runningColX += cw;
-                      return (
-                        <div
-                          key={cIdx}
-                          className="absolute top-0 bottom-0 border-l border-emerald-600/60"
-                          style={{
-                            left: `${sec.widthIn > 0 ? (runningColX / sec.widthIn) * 100 : 0}%`,
-                          }}
-                        />
-                      );
-                    })}
+                  {renderSectionColumnLines(sec.name, sec.widthIn, sec.heightIn)}
                   <span className="absolute top-0 right-0 bg-blue-600 text-white font-mono text-[9px] px-1 leading-3">
                     {sec.name}
                     {sec.solverStrategy ? ` · ${sec.solverStrategy}` : ''}
@@ -435,6 +567,35 @@ export function ConversionStudio({
             <Download className="w-3.5 h-3.5" />
             Download .rdlc
           </button>
+          {result.sectioningResult && result.sectioningResult.generatedSections.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleDownloadSectionsZip()}
+                disabled={downloadingSectionsZip}
+                title="Download SharedHeaderFooter.rdlc and all per-section .rdlc files in a single ZIP archive"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-emerald-600 bg-emerald-600 text-white rounded-md hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                {downloadingSectionsZip
+                  ? 'Zipping...'
+                  : `Download Sections ZIP (${1 + result.sectioningResult.generatedSections.length})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSectionFiles((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 bg-white text-slate-800 rounded-md hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                <Layers className="w-3.5 h-3.5 text-emerald-700" />
+                Per-Section Files ({1 + result.sectioningResult.generatedSections.length})
+                {showSectionFiles ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </>
+          )}
           <button
             onClick={handleDownloadPdf}
             disabled={downloadingPdf || qualityGateFailed}
@@ -450,6 +611,78 @@ export function ConversionStudio({
           </button>
         </div>
       </div>
+
+      {/* Expandable Per-Section RDLC Download Drawer */}
+      {showSectionFiles && result.sectioningResult && result.sectioningResult.generatedSections.length > 0 && (
+        <div className="bg-slate-50 border border-slate-200 rounded-md p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-slate-900">
+              Multi-File RDLC per Section ({result.sectioningResult.generatedSections.length} sections + SharedHeaderFooter)
+              <span className="ml-2 font-normal text-slate-500 font-mono">
+                Validation: {result.sectioningResult.validation.valid ? 'PASS' : 'CHECK ISSUES'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleDownloadSectionsZip()}
+              disabled={downloadingSectionsZip}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold bg-emerald-600 text-white rounded hover:bg-emerald-700 disabled:opacity-50"
+            >
+              <Archive className="w-3 h-3" />
+              {downloadingSectionsZip ? 'Zipping...' : 'Download All (.zip)'}
+            </button>
+          </div>
+          <div className="max-h-64 overflow-y-auto bg-white border border-slate-200 rounded divide-y divide-slate-100 text-xs">
+            <div className="flex items-center justify-between gap-3 px-3 py-2 bg-slate-50/70">
+              <div className="min-w-0">
+                <div className="font-mono font-semibold text-slate-900 truncate">
+                  {result.sectioningResult.sharedChrome.rdlcFileName}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Shared Page Header &amp; Footer · {result.sectioningResult.sharedChrome.headerRegionIds.length} header /{' '}
+                  {result.sectioningResult.sharedChrome.footerRegionIds.length} footer regions
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  handleDownloadXmlFile(
+                    result.sectioningResult!.sharedChrome.rdlcFileName,
+                    result.sectioningResult!.sharedChrome.rdlcXml
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium border border-slate-300 bg-white text-slate-800 rounded hover:bg-slate-50 shrink-0"
+              >
+                <Download className="w-3 h-3" />
+                Download .rdlc
+              </button>
+            </div>
+            {result.sectioningResult.generatedSections.map((sec) => (
+              <div key={sec.sectionId} className="flex items-center justify-between gap-3 px-3 py-2 hover:bg-slate-50">
+                <div className="min-w-0">
+                  <div className="font-mono font-medium text-slate-900 truncate" title={sec.fileName}>
+                    {sec.fileName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {sec.sectionTitle} · Pages {sec.pageNumbers.join(', ')} · {sec.sectionType} ·{' '}
+                    <span className={sec.rdlcValidation.valid ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
+                      {sec.rdlcValidation.valid ? 'PASS' : 'FAIL'}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadXmlFile(sec.fileName, sec.rdlcXml)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium border border-slate-300 bg-white text-slate-800 rounded hover:bg-slate-50 shrink-0"
+                >
+                  <Download className="w-3 h-3" />
+                  Download .rdlc
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Blocking Quality Gate Diagnostic Banner */}
       {qualityGateFailed && (
